@@ -6,9 +6,10 @@ import traceback
 import webbrowser
 from datetime import datetime, timedelta
 
+
 import requests
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint, QObject
 from PyQt5.QtGui import QFont, QIcon
 from PyQt5.QtWidgets import (
     QApplication,
