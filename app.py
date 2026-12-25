@@ -10,8 +10,20 @@ from datetime import date, datetime, timedelta, timezone
 
 import requests
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QObject
-from PyQt5.QtGui import QColor, QFont, QIcon
+from PyQt5.QtCore import (
+    Qt,
+    QThread,
+    pyqtSignal,
+    QTimer,
+    QObject,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QEasingCurve,
+    QVariantAnimation,
+)
+from PyQt5.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import (
     QApplication,
     QWidget,
@@ -41,8 +53,9 @@ APP_NAME = "KBO 실시간 스코어"
 LIVE_INTERVAL = 10
 BEFORE_INTERVAL = 60
 FINISHED_INTERVAL = 600
-OVERLAY_WIDTH = 900
-OVERLAY_HEIGHT = 158
+COMPACT_SIZE = (300, 40)
+EXPANDED_SIZE = (420, 184)
+EXPANDED_LIVE_SIZE = (420, 216)  # 주자와 볼카운트가 있을 때
 REQUEST_TIMEOUT = (3, 5)  # (연결, 응답) 초
 KST = timezone(timedelta(hours=9))
 
@@ -57,6 +70,20 @@ KBO_TEAM_NAMES = {
     "SS": "삼성",
     "WO": "키움",
     "KT": "KT",
+}
+
+# 검은 배경에서 구분되도록 밝기를 조정한 구단 색상
+TEAM_COLORS = {
+    "HH": "#FF6A13",
+    "HT": "#F0283C",
+    "LG": "#E0246A",
+    "LT": "#6CB4EE",
+    "NC": "#4F86D9",
+    "OB": "#7C83E0",
+    "SK": "#E8384F",
+    "SS": "#3D8BF2",
+    "WO": "#C2286A",
+    "KT": "#D0D0D0",
 }
 
 UPCOMING_DAYS = 14
@@ -148,8 +175,8 @@ def resource_path(name):
 def load_config():
     default = {
         "favorite_team_code": None,
-        "window_x": None,
-        "window_y": None,
+        "island_x": None,
+        "island_y": None,
         "score_alert": True,
         "auto_switch": True,
     }
@@ -446,16 +473,12 @@ def to_int(value):
         return 0
 
 
-def format_situation(game):
-    """볼카운트, 아웃, 주자와 현재 타자/투수를 두 줄로 만든다. 정보가 없으면 None이다."""
+def read_situation(game):
+    """문자중계에서 볼카운트, 아웃, 주자, 타자, 투수를 읽는다. 정보가 없으면 None이다."""
     relay = game.get("relay") or {}
     state = relay.get("currentGameState")
     if not state:
         return None
-
-    def dots(key, size):
-        count = min(max(to_int(state.get(key)), 0), size)
-        return "●" * count + "○" * (size - count)
 
     names = {}
     for side in ["homeEntry", "awayEntry", "homeLineup", "awayLineup"]:
@@ -463,22 +486,20 @@ def format_situation(game):
             for player in players or []:
                 names[str(player.get("pcode"))] = player.get("name")
 
-    if to_int(state.get("out")) >= 3:
-        count_line = "공수교대"
-    else:
+    changing = to_int(state.get("out")) >= 3
+    return {
+        "changing": changing,
+        "ball": 0 if changing else min(to_int(state.get("ball")), 3),
+        "strike": 0 if changing else min(to_int(state.get("strike")), 2),
+        "out": 0 if changing else to_int(state.get("out")),
         # base 값은 0이면 빈 루, 아니면 그 루에 있는 주자의 타순이다.
-        bases = [str(base) for base in (1, 2, 3) if to_int(state.get(f"base{base}"))]
-        if len(bases) == 3:
-            runners = "만루"
-        elif bases:
-            runners = f"주자 {'·'.join(bases)}루"
-        else:
-            runners = "주자 없음"
-        count_line = f"B {dots('ball', 3)}  S {dots('strike', 2)}  O {dots('out', 2)} | {runners}"
-
-    batter = names.get(str(state.get("batter"))) or "-"
-    pitcher = names.get(str(state.get("pitcher"))) or "-"
-    return f"{count_line}\n타자 {batter} / 투수 {pitcher}"
+        "bases": [
+            not changing and to_int(state.get(f"base{base}")) > 0
+            for base in (1, 2, 3)
+        ],
+        "batter": names.get(str(state.get("batter"))) or "-",
+        "pitcher": names.get(str(state.get("pitcher"))) or "-",
+    }
 
 
 def format_score_alert(previous, game):
@@ -499,71 +520,58 @@ def format_score_alert(previous, game):
     )
 
 
-def format_score_text(game):
-    if not game:
-        return "경기 정보를 불러오지 못했습니다."
-
-    sync_time = now_kst().strftime("%H:%M")
-    away = game.get("awayTeamName", "")
-    home = game.get("homeTeamName", "")
-    away_score = game.get("awayTeamScore", 0)
-    home_score = game.get("homeTeamScore", 0)
-    stadium = game.get("stadium", "")
-    game_datetime = game.get("gameDateTime", "")
-    date_text = format_date(game_datetime)
-    time_text = format_time(game_datetime)
-    broadcast = game.get("broadChannel") or ""
-    away_starter = game.get("awayStarterName") or "-"
-    home_starter = game.get("homeStarterName") or "-"
-    away_pitcher = game.get("awayCurrentPitcherName") or "-"
-    home_pitcher = game.get("homeCurrentPitcherName") or "-"
-    win_pitcher = game.get("winPitcherName") or "-"
-    lose_pitcher = game.get("losePitcherName") or "-"
+def build_view(game):
+    """경기 정보를 아일랜드에 그릴 값으로 바꾼다."""
     state_code, state_text = get_game_state(game)
-    series = postseason_name(game)
-    if series:
-        away = f"[{series}] {away}"
+    game_datetime = game.get("gameDateTime", "")
+    start_text = "시간 미정" if game.get("timeTbd") else format_time(game_datetime)
+    is_today = game.get("gameDate") == now_kst().strftime("%Y-%m-%d")
+    day_text = "" if is_today else format_short_date(game.get("gameDate", "")).split(" ")[0]
+    situation = read_situation(game) if state_code == "LIVE" else None
 
-    if state_code == "CANCEL":
-        return (
-            f"{away} vs {home} | {state_text}\n"
-            f"{date_text} {time_text} | {stadium} | 동기화 {sync_time}"
-        )
+    center = {
+        "BEFORE": f"{day_text} {start_text}".strip(),
+        "RESULT": "종료",
+        "CANCEL": "취소",
+        "SUSPENDED": "중단",
+    }.get(state_code, state_text)
 
-    if state_code == "BEFORE":
-        line2 = f"{date_text} {time_text} | {stadium}"
-        if broadcast:
-            line2 += f" | {broadcast}"
-        return (
-            f"{away} vs {home} | {state_text}\n"
-            f"{line2}\n"
-            f"선발 {game.get('awayTeamName', '')}: {away_starter} / {home}: {home_starter} | 동기화 {sync_time}"
-        )
-
-    if state_code == "RESULT":
-        return (
-            f"{away} {away_score} : {home_score} {home} | 경기종료\n"
-            f"{date_text} {time_text} | {stadium}\n"
-            f"승: {win_pitcher} / 패: {lose_pitcher} | 동기화 {sync_time}"
-        )
-
-    if state_code == "SUSPENDED":
-        return (
-            f"{away} {away_score} : {home_score} {home} | {state_text}\n"
-            f"{date_text} {time_text} | {stadium} | 동기화 {sync_time}"
-        )
-
-    situation = format_situation(game)
     if situation:
-        return (
-            f"{away} {away_score} : {home_score} {home} | {state_text}\n"
-            f"{situation} | 동기화 {sync_time}"
+        detail = f"타자 {situation['batter']}   투수 {situation['pitcher']}"
+    elif state_code == "BEFORE":
+        detail = f"선발 {game.get('awayStarterName') or '미정'} : {game.get('homeStarterName') or '미정'}"
+    elif state_code == "RESULT":
+        detail = f"승 {game.get('winPitcherName') or '-'}   패 {game.get('losePitcherName') or '-'}"
+    elif state_code == "LIVE":
+        detail = (
+            f"투수 {game.get('awayCurrentPitcherName') or '-'}"
+            f" : {game.get('homeCurrentPitcherName') or '-'}"
         )
+    else:
+        detail = state_text
 
-    return (
-        f"{away} {away_score} : {home_score} {home} | {state_text}\n"
-        f"투수 {game.get('awayTeamName', '')}: {away_pitcher} / {home}: {home_pitcher} | 동기화 {sync_time}"
-    )
+    info = [
+        postseason_name(game),
+        game.get("stadium"),
+        day_text if state_code != "BEFORE" else "",
+        start_text if state_code != "BEFORE" else "",
+        game.get("broadChannel"),
+    ]
+    return {
+        "state": state_code,
+        "away": game.get("awayTeamName", ""),
+        "home": game.get("homeTeamName", ""),
+        "away_color": TEAM_COLORS.get(game.get("awayTeamCode"), "#8E8E93"),
+        "home_color": TEAM_COLORS.get(game.get("homeTeamCode"), "#8E8E93"),
+        "away_score": to_int(game.get("awayTeamScore")),
+        "home_score": to_int(game.get("homeTeamScore")),
+        "show_score": state_code in ["LIVE", "RESULT", "SUSPENDED"],
+        "center": center,
+        "info": "  ·  ".join(part for part in info if part),
+        "situation": situation,
+        "detail": detail,
+        "sync": now_kst().strftime("%H:%M"),
+    }
 
 
 # ============================================================
@@ -900,7 +908,7 @@ class MatchSelectorDialog(QDialog):
 # ============================================================
 
 class ScoreFetcher(QThread):
-    score_updated = pyqtSignal(str, str)  # 경기 ID, 표시할 문구
+    fetch_failed = pyqtSignal(str, str)  # 경기 ID, 안내 문구
     game_fetched = pyqtSignal(str, object)  # 경기 ID, 경기 정보
     next_game_found = pyqtSignal(str, str)  # 끝난 경기 ID, 다음 경기 ID
 
@@ -923,21 +931,23 @@ class ScoreFetcher(QThread):
             try:
                 game = self.client.get_game_detail(game_id)
                 if game:
-                    text = format_score_text(game)
+                    text = ""
                     interval = self.next_interval(game)
                 else:
-                    text = "경기 정보를 불러오지 못했습니다."
+                    text = "경기 정보를 불러오지 못했어요"
                     interval = 10
             except Exception:
                 print("[스코어 갱신 오류]")
                 print(traceback.format_exc())
-                text = "스코어 업데이트 실패"
+                game = None
+                text = "연결이 불안정해요"
                 interval = 10
 
             if not self.running:
                 break
 
-            self.score_updated.emit(game_id, text)
+            if text:
+                self.fetch_failed.emit(game_id, text)
             if game:
                 self.game_fetched.emit(game_id, game)
                 self.check_next_game(game_id, game)
@@ -1012,158 +1022,344 @@ class ScoreFetcher(QThread):
 
 
 # ============================================================
-# 버튼형 오버레이
+# 다이나믹 아일랜드형 오버레이
 # ============================================================
 
+def island_font(size, weight=QFont.DemiBold):
+    font = QFont()
+    font.setFamilies([
+        "Pretendard",
+        "Apple SD Gothic Neo",
+        "Malgun Gothic",
+        "Noto Sans CJK KR",
+        "Noto Sans KR",
+    ])
+    font.setPixelSize(size)
+    font.setWeight(weight)
+    return font
+
+
 class ScoreOverlay(QWidget):
+    """평소에는 작은 알약, 마우스를 올리거나 득점하면 펼쳐지는 점수판."""
     change_game_requested = pyqtSignal()
     schedule_requested = pyqtSignal()
     reset_position_requested = pyqtSignal()
     hide_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
+    WHITE = QColor("#FFFFFF")
+    GRAY = QColor("#98989F")
+    DIM = QColor("#3A3A3C")
+    GREEN = QColor("#30D158")
+    YELLOW = QColor("#FFD60A")
+    RED = QColor("#FF453A")
+
     def __init__(self, game_id=None):
         super().__init__(None)
-        self.game_id = game_id
+        self.game_id = None
         self.target_url = None
-        self.drag_start_global = None
-        self.window_start = None
-        self.build_ui()
-        self.set_game_id(game_id)
+        self.view = None
+        self.message = "연결 중"
+        self.stale = False
+        self.progress = 0.0
+        self.expanded = False
+        self.alert_side = None
+        self.anchor = QPoint(0, 0)  # 아일랜드 윗변의 가운데
+        self.press_global = None
+        self.press_anchor = None
+        self.dragging = False
 
-    def build_ui(self):
         self.setWindowTitle(APP_NAME)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedSize(OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        self.setCursor(Qt.PointingHandCursor)
+        self.build_buttons()
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(5)
+        self.animation = QVariantAnimation(self)
+        self.animation.valueChanged.connect(self.set_progress)
+        self.collapse_timer = QTimer(self)
+        self.collapse_timer.setSingleShot(True)
+        self.collapse_timer.timeout.connect(self.collapse_if_idle)
+        self.alert_timer = QTimer(self)
+        self.alert_timer.setSingleShot(True)
+        self.alert_timer.timeout.connect(self.end_alert)
 
-        self.score_label = QLabel("야구 스코어 연결 중...")
-        self.score_label.setAlignment(Qt.AlignCenter)
-        self.score_label.setWordWrap(True)
-        self.score_label.setFont(QFont("Malgun Gothic", 12, QFont.Bold))
-        self.score_label.setCursor(Qt.PointingHandCursor)
-        self.set_highlight(False)
-        self.highlight_timer = QTimer(self)
-        self.highlight_timer.setSingleShot(True)
-        self.highlight_timer.timeout.connect(lambda: self.set_highlight(False))
-        self.score_label.mousePressEvent = self.score_label_mouse_press
-        root.addWidget(self.score_label, 1)
+        self.set_game_id(game_id)
+        self.update_shape()
 
-        button_box = QWidget()
-        button_box.setStyleSheet("""
-            QWidget {
-                background-color: rgba(30, 30, 30, 235);
-                border-radius: 13px;
-            }
+    def build_buttons(self):
+        self.button_bar = QWidget(self)
+        layout = QHBoxLayout(self.button_bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        for text, signal in [
+            ("경기 변경", self.change_game_requested),
+            ("일정", self.schedule_requested),
+            ("위치", self.reset_position_requested),
+            ("숨기기", self.hide_requested),
+            ("종료", self.quit_requested),
+        ]:
+            button = QPushButton(text)
+            button.setFont(island_font(12))
+            button.setFixedHeight(28)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(signal.emit)
+            layout.addWidget(button)
+        self.button_bar.setStyleSheet("""
             QPushButton {
-                min-height: 28px;
-                padding: 2px 14px;
-                color: white;
-                background-color: rgba(65, 65, 65, 230);
+                color: #EBEBF0;
+                background-color: #1F1F21;
                 border: 0;
-                border-radius: 10px;
-                font-family: Malgun Gothic;
-                font-weight: bold;
+                border-radius: 14px;
+                padding: 0 12px;
             }
-            QPushButton:hover {
-                background-color: rgba(90, 90, 90, 245);
-            }
-            QPushButton:pressed {
-                background-color: rgba(110, 110, 110, 255);
-            }
+            QPushButton:hover { background-color: #3A3A3C; }
+            QPushButton:pressed { background-color: #545456; }
         """)
+        self.button_bar.hide()
 
-        button_layout = QHBoxLayout(button_box)
-        button_layout.setContentsMargins(8, 5, 8, 5)
-        button_layout.setSpacing(6)
-
-        self.change_button = QPushButton("경기 변경")
-        self.schedule_button = QPushButton("전체 일정")
-        self.reset_button = QPushButton("위치 초기화")
-        self.hide_button = QPushButton("숨기기")
-        self.quit_button = QPushButton("종료")
-
-        self.change_button.clicked.connect(self.change_game_requested.emit)
-        self.schedule_button.clicked.connect(self.schedule_requested.emit)
-        self.reset_button.clicked.connect(self.reset_position_requested.emit)
-        self.hide_button.clicked.connect(self.hide_requested.emit)
-        self.quit_button.clicked.connect(self.quit_requested.emit)
-
-        button_layout.addStretch(1)
-        button_layout.addWidget(self.change_button)
-        button_layout.addWidget(self.schedule_button)
-        button_layout.addWidget(self.reset_button)
-        button_layout.addWidget(self.hide_button)
-        button_layout.addWidget(self.quit_button)
-        button_layout.addStretch(1)
-        root.addWidget(button_box)
-
-    def set_highlight(self, enabled):
-        background = "rgba(190, 70, 0, 250)" if enabled else "rgba(20, 20, 20, 245)"
-        self.score_label.setStyleSheet(f"""
-            QLabel {{
-                background-color: {background};
-                color: white;
-                border-radius: 22px;
-                padding: 8px 24px;
-            }}
-        """)
-
-    def flash(self):
-        """득점했을 때 점수판 색을 잠시 바꾼다."""
-        self.set_highlight(True)
-        self.highlight_timer.start(6000)
+    # ---------- 데이터 ----------
 
     def set_game_id(self, game_id):
+        if game_id != self.game_id:
+            self.view = None
+            self.message = "불러오는 중"
+            self.end_alert()
         self.game_id = game_id
         self.target_url = (
             f"https://m.sports.naver.com/game/{game_id}"
             if game_id else None
         )
+        self.update()
 
-    def update_score(self, game_id, text):
+    def update_game(self, game_id, game):
         # 경기 변경 직전에 조회한 이전 경기의 결과는 무시한다.
         if game_id == self.game_id:
-            self.score_label.setText(text)
+            self.view = build_view(game)
+            self.stale = False
+            self.update_shape()
 
-    def score_label_mouse_press(self, event):
-        if event.button() == Qt.LeftButton and self.target_url:
-            webbrowser.open_new(self.target_url)
-            event.accept()
+    def show_failure(self, game_id, text):
+        """마지막 점수가 있으면 그대로 두고 연결 문제만 표시한다."""
+        if game_id == self.game_id:
+            self.message = text
+            self.stale = True
+            self.update()
+
+    def flash(self, side):
+        """득점하면 잠시 펼쳐서 득점한 구단을 강조한다."""
+        self.alert_side = side
+        self.set_expanded(True)
+        self.alert_timer.start(6000)
+        self.update()
+
+    def end_alert(self):
+        self.alert_side = None
+        self.collapse_if_idle()
+        self.update()
+
+    # ---------- 크기와 위치 ----------
+
+    def expanded_size(self):
+        has_situation = self.view and self.view["situation"]
+        return EXPANDED_LIVE_SIZE if has_situation else EXPANDED_SIZE
+
+    def set_anchor(self, point):
+        self.anchor = QPoint(point)
+        self.update_shape()
+
+    def set_expanded(self, expanded):
+        if expanded == self.expanded:
             return
-        QWidget.mousePressEvent(self, event)
+        self.expanded = expanded
+        self.animation.stop()
+        if expanded:
+            curve = QEasingCurve(QEasingCurve.OutBack)
+            curve.setOvershoot(1.1)
+            self.animation.setDuration(420)
+        else:
+            curve = QEasingCurve(QEasingCurve.OutCubic)
+            self.animation.setDuration(260)
+        self.animation.setEasingCurve(curve)
+        self.animation.setStartValue(self.progress)
+        self.animation.setEndValue(1.0 if expanded else 0.0)
+        self.animation.start()
+
+    def set_progress(self, value):
+        self.progress = float(value)
+        self.update_shape()
+
+    def update_shape(self):
+        width, height = [
+            round(small + (large - small) * self.progress)
+            for small, large in zip(COMPACT_SIZE, self.expanded_size())
+        ]
+        rect = QRect(self.anchor.x() - width // 2, self.anchor.y(), width, height)
+
+        # 화면 가장자리에서 펼쳐져도 밖으로 나가지 않게 한다.
+        screen = QApplication.screenAt(self.anchor)
+        if screen:
+            area = screen.availableGeometry()
+            rect.moveLeft(max(area.left(), min(rect.left(), area.right() + 1 - width)))
+            rect.moveTop(max(area.top(), min(rect.top(), area.bottom() + 1 - height)))
+
+        self.setGeometry(rect)
+        self.button_bar.setVisible(self.progress > 0.85)
+        self.button_bar.setGeometry(20, height - 44, width - 40, 28)
+        self.update()
+
+    def collapse_if_idle(self):
+        if self.alert_side is None and not self.dragging and not self.geometry().contains(QCursor.pos()):
+            self.set_expanded(False)
+
+    def enterEvent(self, event):
+        self.collapse_timer.stop()
+        self.set_expanded(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.collapse_timer.start(350)
+        super().leaveEvent(event)
+
+    # ---------- 마우스 ----------
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.RightButton:
-            self.drag_start_global = event.globalPos()
-            self.window_start = self.pos()
-            event.accept()
-            return
-        super().mousePressEvent(event)
+        if event.button() in [Qt.LeftButton, Qt.RightButton]:
+            self.press_global = event.globalPos()
+            self.press_anchor = QPoint(self.anchor)
+            self.dragging = False
 
     def mouseMoveEvent(self, event):
-        if (
-            event.buttons() & Qt.RightButton
-            and self.drag_start_global is not None
-            and self.window_start is not None
-        ):
-            delta = event.globalPos() - self.drag_start_global
-            self.move(self.window_start + delta)
-            event.accept()
+        if self.press_global is None:
             return
-        super().mouseMoveEvent(event)
+        delta = event.globalPos() - self.press_global
+        if self.dragging or delta.manhattanLength() >= QApplication.startDragDistance():
+            self.dragging = True
+            self.set_anchor(self.press_anchor + delta)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.RightButton:
-            self.drag_start_global = None
-            self.window_start = None
-            event.accept()
+        if self.press_global is None:
             return
-        super().mouseReleaseEvent(event)
+        clicked = event.button() == Qt.LeftButton and not self.dragging
+        self.press_global = None
+        self.dragging = False
+        self.collapse_timer.start(350)
+        if clicked and self.target_url:
+            webbrowser.open_new(self.target_url)
+
+    # ---------- 그리기 ----------
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        width, height = self.width(), self.height()
+
+        radius = min(height / 2, 36)
+        border = QColor(255, 255, 255, 28)
+        if self.view and self.alert_side:
+            border = QColor(self.view[f"{self.alert_side}_color"])
+        painter.setPen(QPen(border, 2 if self.alert_side else 1))
+        painter.setBrush(QColor(0, 0, 0))
+        painter.drawRoundedRect(QRectF(1, 1, width - 2, height - 2), radius - 1, radius - 1)
+
+        compact_opacity = max(0.0, 1 - self.progress * 2.5)
+        expanded_opacity = min(1.0, max(0.0, (self.progress - 0.5) * 2))
+
+        if not self.view:
+            self.draw_text(painter, QRectF(0, 0, width, COMPACT_SIZE[1]), self.message, 14, self.GRAY)
+            return
+        if compact_opacity > 0:
+            painter.setOpacity(compact_opacity)
+            self.paint_compact(painter, width)
+        if expanded_opacity > 0:
+            painter.setOpacity(expanded_opacity)
+            self.paint_expanded(painter, width)
+
+    def draw_text(self, painter, rect, text, size, color, align=Qt.AlignCenter, weight=QFont.DemiBold):
+        painter.setFont(island_font(size, weight))
+        painter.setPen(color)
+        painter.drawText(rect, int(align | Qt.TextSingleLine), str(text))
+
+    def draw_dot(self, painter, x, y, radius, color):
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color))
+        painter.drawEllipse(QPointF(x, y), radius, radius)
+
+    def center_color(self):
+        if self.stale:
+            return self.YELLOW
+        return self.GREEN if self.view["state"] == "LIVE" else self.GRAY
+
+    def score_color(self, side):
+        """끝난 경기는 진 팀의 점수를 흐리게 표시한다."""
+        other = "home" if side == "away" else "away"
+        lost = self.view[f"{side}_score"] < self.view[f"{other}_score"]
+        return self.GRAY if self.view["state"] == "RESULT" and lost else self.WHITE
+
+    def paint_compact(self, painter, width):
+        view = self.view
+        height = COMPACT_SIZE[1]
+        middle = height / 2
+        left, right = Qt.AlignLeft | Qt.AlignVCenter, Qt.AlignRight | Qt.AlignVCenter
+
+        self.draw_dot(painter, 20, middle, 4.5, view["away_color"])
+        self.draw_dot(painter, width - 20, middle, 4.5, view["home_color"])
+        self.draw_text(painter, QRectF(32, 0, 50, height), view["away"], 14, self.WHITE, left)
+        self.draw_text(painter, QRectF(width - 82, 0, 50, height), view["home"], 14, self.WHITE, right)
+        if view["show_score"]:
+            self.draw_text(painter, QRectF(74, 0, 34, height), view["away_score"], 17,
+                           self.score_color("away"), right, QFont.Bold)
+            self.draw_text(painter, QRectF(width - 108, 0, 34, height), view["home_score"], 17,
+                           self.score_color("home"), left, QFont.Bold)
+        self.draw_text(painter, QRectF(90, 0, width - 180, height), view["center"], 13, self.center_color())
+
+    def paint_expanded(self, painter, width):
+        view = self.view
+        center = width / 2
+        info = f"{self.message}  ·  {view['sync']} 기준" if self.stale else view["info"]
+        self.draw_text(painter, QRectF(20, 12, width - 40, 20), info, 12,
+                       self.YELLOW if self.stale else self.GRAY, weight=QFont.Medium)
+
+        for side, x in [("away", 24), ("home", width - 144)]:
+            name_color = view[f"{side}_color"]
+            if not view["show_score"]:
+                self.draw_text(painter, QRectF(x, 48, 120, 46), view[side], 26, QColor(name_color), weight=QFont.Bold)
+            else:
+                self.draw_text(painter, QRectF(x, 38, 120, 22), view[side], 16, QColor(name_color), weight=QFont.Bold)
+                color = QColor(name_color) if self.alert_side == side else self.score_color(side)
+                self.draw_text(painter, QRectF(x, 58, 120, 54), view[f"{side}_score"], 44, color, weight=QFont.Bold)
+
+        situation = view["situation"]
+        if not situation:
+            self.draw_text(painter, QRectF(center - 75, 54, 150, 34), view["center"],
+                           22 if len(view["center"]) <= 6 else 17, self.center_color(), weight=QFont.Bold)
+        else:
+            title = "공수교대" if situation["changing"] else view["center"]
+            self.draw_text(painter, QRectF(center - 60, 38, 120, 22), title, 15, self.center_color(), weight=QFont.Bold)
+            self.paint_bases(painter, center, 86, situation["bases"])
+            self.paint_count(painter, center, 126, situation)
+
+        self.draw_text(painter, QRectF(20, self.expanded_size()[1] - 76, width - 40, 22), view["detail"], 13, QColor("#D1D1D6"))
+
+    def paint_bases(self, painter, x, y, bases):
+        """1루는 오른쪽, 2루는 위, 3루는 왼쪽에 마름모로 그린다."""
+        size = 9
+        for occupied, dx, dy in zip(bases, (15, 0, -15), (6, -9, 6)):
+            points = [(0, -size), (size, 0), (0, size), (-size, 0)]
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(self.YELLOW if occupied else self.DIM)
+            painter.drawPolygon(QPolygonF([QPointF(x + dx + px, y + dy + py) for px, py in points]))
+
+    def paint_count(self, painter, x, y, situation):
+        groups = [("B", "ball", 3, self.GREEN), ("S", "strike", 2, self.YELLOW), ("O", "out", 2, self.RED)]
+        cursor = x - 71
+        for label, key, total, color in groups:
+            self.draw_text(painter, QRectF(cursor, y - 9, 12, 18), label, 11, self.GRAY)
+            cursor += 18
+            for index in range(total):
+                self.draw_dot(painter, cursor + 1, y, 4, color if index < situation[key] else self.DIM)
+                cursor += 12
+            cursor += 6
 
 
 # ============================================================
@@ -1195,7 +1391,8 @@ class AppController(QObject):
 
         # requests.Session을 스레드끼리 공유하지 않도록 별도 클라이언트를 사용한다.
         self.fetcher = ScoreFetcher(NaverSportsClient(), game_id)
-        self.fetcher.score_updated.connect(self.overlay.update_score)
+        self.fetcher.game_fetched.connect(self.overlay.update_game)
+        self.fetcher.fetch_failed.connect(self.overlay.show_failure)
         self.fetcher.game_fetched.connect(self.notify_score_change)
         self.fetcher.next_game_found.connect(self.switch_to_next_game)
         self.update_auto_switch()
@@ -1263,7 +1460,6 @@ class AppController(QObject):
 
     def show_game(self, game_id):
         self.overlay.set_game_id(game_id)
-        self.overlay.update_score(game_id, "경기 정보를 불러오는 중...")
         self.fetcher.change_game(game_id)
 
     def switch_to_next_game(self, finished_id, next_id):
@@ -1288,7 +1484,7 @@ class AppController(QObject):
 
         message = format_score_alert(previous[1:], game)
         if message:
-            self.overlay.flash()
+            self.overlay.flash("away" if scores[0] > previous[1] else "home")
             if self.tray:
                 self.tray.showMessage(APP_NAME, message, QSystemTrayIcon.Information, 5000)
 
@@ -1304,11 +1500,11 @@ class AppController(QObject):
             self.update_auto_switch()
 
     def restore_or_reset_position(self):
-        x = self.config.get("window_x")
-        y = self.config.get("window_y")
+        x = self.config.get("island_x")
+        y = self.config.get("island_y")
 
         if isinstance(x, int) and isinstance(y, int):
-            self.overlay.move(x, y)
+            self.overlay.set_anchor(QPoint(x, y))
             if self.is_overlay_on_screen():
                 return
 
@@ -1325,9 +1521,7 @@ class AppController(QObject):
 
     def reset_position(self, save=True):
         screen = QApplication.primaryScreen().availableGeometry()
-        x = screen.x() + (screen.width() - self.overlay.width()) // 2
-        y = screen.y() + 30
-        self.overlay.move(x, y)
+        self.overlay.set_anchor(QPoint(screen.x() + screen.width() // 2, screen.y() + 8))
 
         if save:
             self.save_overlay_position()
@@ -1335,8 +1529,8 @@ class AppController(QObject):
     def save_overlay_position(self):
         if not self.overlay:
             return
-        self.config["window_x"] = self.overlay.x()
-        self.config["window_y"] = self.overlay.y()
+        self.config["island_x"] = self.overlay.anchor.x()
+        self.config["island_y"] = self.overlay.anchor.y()
         save_config(self.config)
 
     def hide_overlay(self):
