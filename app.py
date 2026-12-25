@@ -1,15 +1,16 @@
 import sys
 import os
-import time
 import json
+import tempfile
+import threading
 import traceback
 import webbrowser
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 import requests
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QPoint, QObject
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QObject
 from PyQt5.QtGui import QFont, QIcon
 from PyQt5.QtWidgets import (
     QApplication,
@@ -37,6 +38,8 @@ LIVE_INTERVAL = 20
 BEFORE_INTERVAL = 60
 OVERLAY_WIDTH = 900
 OVERLAY_HEIGHT = 158
+REQUEST_TIMEOUT = (3, 5)  # (연결, 응답) 초
+KST = timezone(timedelta(hours=9))
 
 KBO_TEAM_NAMES = {
     "HH": "한화",
@@ -59,10 +62,42 @@ def app_base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def now_kst():
+    """API의 경기 시각과 비교할 수 있도록 PC 시간대와 무관한 한국 시각을 반환한다."""
+    return datetime.now(KST).replace(tzinfo=None)
+
+
+def user_config_dir():
+    if sys.platform == "win32":
+        root = os.environ.get("APPDATA") or os.path.expanduser("~")
+    elif sys.platform == "darwin":
+        root = os.path.expanduser("~/Library/Application Support")
+    else:
+        root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(root, "KBOLiveScoreOverlay")
+
+
+def find_config_dir():
+    """
+    실행 파일 옆 config 폴더를 우선 사용한다.
+    쓸 수 없는 위치이거나 macOS .app 내부라면 사용자 설정 폴더를 사용한다.
+    """
+    portable_dir = os.path.join(BASE_DIR, "config")
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        return user_config_dir()
+
+    try:
+        os.makedirs(portable_dir, exist_ok=True)
+        with tempfile.TemporaryFile(dir=portable_dir):
+            pass
+        return portable_dir
+    except OSError:
+        return user_config_dir()
+
+
 BASE_DIR = app_base_dir()
-CONFIG_DIR = os.path.join(BASE_DIR, "config")
+CONFIG_DIR = find_config_dir()
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
-os.makedirs(CONFIG_DIR, exist_ok=True)
 
 
 def resource_path(name):
@@ -121,7 +156,7 @@ class NaverSportsClient:
         })
 
     def get_json(self, url, params=None):
-        response = self.session.get(url, params=params, timeout=8)
+        response = self.session.get(url, params=params, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         return response.json()
 
@@ -138,7 +173,7 @@ class NaverSportsClient:
         return data.get("result", {}).get("games", [])
 
     def get_yesterday_today_games(self):
-        today = datetime.now().date()
+        today = now_kst().date()
         games = []
 
         for target_date in [today - timedelta(days=1), today]:
@@ -148,6 +183,9 @@ class NaverSportsClient:
             except Exception:
                 print(f"[일정 조회 실패] {date_text}")
                 print(traceback.format_exc())
+                if target_date == today:
+                    # 네트워크 오류를 "경기 없음"으로 잘못 표시하지 않는다.
+                    raise
                 continue
 
             for game in day_games:
@@ -158,18 +196,20 @@ class NaverSportsClient:
         return games
 
     def find_team_game(self, team_code):
-        """오늘 경기 우선, 없으면 어제 경기에서 저장 구단 경기를 찾는다."""
-        today = datetime.now().date()
+        """
+        오늘 경기 우선, 없으면 어제 경기에서 저장 구단 경기를 찾는다.
+        더블헤더는 끝나지 않은 첫 경기, 모두 끝났으면 마지막 경기를 고른다.
+        """
+        today = now_kst().date()
 
-        for target_date, reverse in [
-            (today, False),
-            (today - timedelta(days=1), True),
-        ]:
+        for target_date in [today, today - timedelta(days=1)]:
             date_text = target_date.strftime("%Y-%m-%d")
             try:
                 games = self.get_games_by_date(date_text)
             except Exception:
-                continue
+                print(f"[일정 조회 실패] {date_text}")
+                print(traceback.format_exc())
+                return None
 
             matches = [
                 game for game in games
@@ -181,11 +221,11 @@ class NaverSportsClient:
             ]
 
             if matches:
-                matches.sort(
-                    key=lambda item: item.get("gameDateTime", ""),
-                    reverse=reverse,
-                )
-                return matches[0]
+                matches.sort(key=lambda item: item.get("gameDateTime", ""))
+                for game in matches:
+                    if get_game_state(game)[0] not in ["RESULT", "CANCEL"]:
+                        return game
+                return matches[-1]
 
         return None
 
@@ -236,7 +276,7 @@ def get_game_state(game):
         return "RESULT", "경기종료"
 
     start_time = parse_game_datetime(game.get("gameDateTime", ""))
-    if start_time and datetime.now() < start_time:
+    if start_time and now_kst() < start_time:
         return "BEFORE", status_info if status_info and status_info != current_inning else "경기전"
 
     if status_code == "BEFORE":
@@ -255,8 +295,8 @@ def format_time(value):
 
 def day_label(game):
     game_date = game.get("gameDate", "")
-    today = datetime.now().date().strftime("%Y-%m-%d")
-    yesterday = (datetime.now().date() - timedelta(days=1)).strftime("%Y-%m-%d")
+    today = now_kst().date().strftime("%Y-%m-%d")
+    yesterday = (now_kst().date() - timedelta(days=1)).strftime("%Y-%m-%d")
 
     if game_date == today:
         return "오늘"
@@ -295,7 +335,7 @@ def format_score_text(game):
     if not game:
         return "경기 정보를 불러오지 못했습니다."
 
-    sync_time = datetime.now().strftime("%H:%M")
+    sync_time = now_kst().strftime("%H:%M")
     away = game.get("awayTeamName", "")
     home = game.get("homeTeamName", "")
     away_score = game.get("awayTeamScore", 0)
@@ -437,8 +477,8 @@ class MatchSelectorDialog(QDialog):
         if not self.match_list:
             return 0
 
-        today = datetime.now().date().strftime("%Y-%m-%d")
-        yesterday = (datetime.now().date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        today = now_kst().date().strftime("%Y-%m-%d")
+        yesterday = (now_kst().date() - timedelta(days=1)).strftime("%Y-%m-%d")
 
         if self.favorite_team_code:
             for index, game in enumerate(self.match_list):
@@ -490,53 +530,58 @@ class MatchSelectorDialog(QDialog):
 # ============================================================
 
 class ScoreFetcher(QThread):
-    score_updated = pyqtSignal(str)
-    game_changed = pyqtSignal(str)
+    score_updated = pyqtSignal(str, str)  # 경기 ID, 표시할 문구
 
     def __init__(self, client, game_id, parent=None):
         super().__init__(parent)
         self.client = client
         self.game_id = game_id
         self.running = True
-        self.paused = False
+        self.wake_event = threading.Event()
 
     def run(self):
         while self.running:
+            # 조회 도중 경기가 바뀌면 wake_event가 다시 켜져 대기 없이 재조회한다.
+            self.wake_event.clear()
+            game_id = self.game_id
+
             try:
-                if self.paused:
-                    self.sleep_interruptibly(1)
-                    continue
-
-                game = self.client.get_game_detail(self.game_id)
-                if not game:
-                    self.score_updated.emit("경기 정보를 불러오지 못했습니다.")
-                    self.sleep_interruptibly(10)
-                    continue
-
-                self.score_updated.emit(format_score_text(game))
-                state_code, _ = get_game_state(game)
-
-                if state_code == "LIVE":
-                    self.sleep_interruptibly(LIVE_INTERVAL)
-                elif state_code == "BEFORE":
-                    self.sleep_interruptibly(self.before_interval(game))
-                elif state_code in ["RESULT", "CANCEL"]:
-                    self.paused = True
+                game = self.client.get_game_detail(game_id)
+                if game:
+                    text = format_score_text(game)
+                    interval = self.next_interval(game)
                 else:
-                    self.sleep_interruptibly(BEFORE_INTERVAL)
-
+                    text = "경기 정보를 불러오지 못했습니다."
+                    interval = 10
             except Exception:
                 print("[스코어 갱신 오류]")
                 print(traceback.format_exc())
-                self.score_updated.emit("스코어 업데이트 실패")
-                self.sleep_interruptibly(10)
+                text = "스코어 업데이트 실패"
+                interval = 10
+
+            if not self.running:
+                break
+
+            self.score_updated.emit(game_id, text)
+            self.wake_event.wait(interval)
+
+    def next_interval(self, game):
+        """다음 조회까지의 초. None이면 경기가 바뀔 때까지 조회하지 않는다."""
+        state_code, _ = get_game_state(game)
+        if state_code == "LIVE":
+            return LIVE_INTERVAL
+        if state_code == "BEFORE":
+            return self.before_interval(game)
+        if state_code in ["RESULT", "CANCEL"]:
+            return None
+        return BEFORE_INTERVAL
 
     def before_interval(self, game):
         start_time = parse_game_datetime(game.get("gameDateTime", ""))
         if not start_time:
             return BEFORE_INTERVAL
 
-        seconds_left = (start_time - datetime.now()).total_seconds()
+        seconds_left = (start_time - now_kst()).total_seconds()
 
         if seconds_left > 1800:
             return 300
@@ -551,17 +596,13 @@ class ScoreFetcher(QThread):
     def change_game(self, game_id):
         if game_id:
             self.game_id = game_id
-            self.paused = False
-            self.game_changed.emit(game_id)
-
-    def sleep_interruptibly(self, seconds):
-        end_time = time.time() + seconds
-        while self.running and time.time() < end_time:
-            time.sleep(0.2)
+            self.wake_event.set()
 
     def stop(self):
         self.running = False
-        self.wait(3000)
+        self.wake_event.set()
+        # 진행 중인 요청이 제한 시간 안에 끝날 때까지 기다린다.
+        self.wait((sum(REQUEST_TIMEOUT) + 2) * 1000)
 
 
 # ============================================================
@@ -662,8 +703,10 @@ class ScoreOverlay(QWidget):
             if game_id else None
         )
 
-    def update_score(self, text):
-        self.score_label.setText(text)
+    def update_score(self, game_id, text):
+        # 경기 변경 직전에 조회한 이전 경기의 결과는 무시한다.
+        if game_id == self.game_id:
+            self.score_label.setText(text)
 
     def score_label_mouse_press(self, event):
         if event.button() == Qt.LeftButton and self.target_url:
@@ -727,13 +770,12 @@ class AppController(QObject):
         self.restore_or_reset_position()
         self.overlay.show()
 
-        self.fetcher = ScoreFetcher(self.client, game_id)
+        # requests.Session을 스레드끼리 공유하지 않도록 별도 클라이언트를 사용한다.
+        self.fetcher = ScoreFetcher(NaverSportsClient(), game_id)
         self.fetcher.score_updated.connect(self.overlay.update_score)
-        self.fetcher.game_changed.connect(self.overlay.set_game_id)
         self.fetcher.start()
 
         self.create_tray()
-        self.load_game_immediately(game_id)
 
     def connect_overlay_buttons(self):
         self.overlay.change_game_requested.connect(self.open_match_selector)
@@ -778,9 +820,9 @@ class AppController(QObject):
             if not game_id:
                 return
 
-            self.fetcher.change_game(game_id)
             self.overlay.set_game_id(game_id)
-            self.load_game_immediately(game_id)
+            self.overlay.update_score(game_id, "경기 정보를 불러오는 중...")
+            self.fetcher.change_game(game_id)
             self.show_overlay()
         finally:
             self.selector_open = False
@@ -790,23 +832,25 @@ class AppController(QObject):
             self.config["favorite_team_code"] = selector.selected_default_team_code
             save_config(self.config)
 
-    def load_game_immediately(self, game_id):
-        try:
-            game = self.client.get_game_detail(game_id)
-            self.overlay.update_score(format_score_text(game))
-        except Exception:
-            print("[경기 즉시 조회 실패]")
-            print(traceback.format_exc())
-            self.overlay.update_score("경기 정보를 불러오지 못했습니다.")
-
     def restore_or_reset_position(self):
         x = self.config.get("window_x")
         y = self.config.get("window_y")
 
         if isinstance(x, int) and isinstance(y, int):
             self.overlay.move(x, y)
-        else:
-            self.reset_position(save=False)
+            if self.is_overlay_on_screen():
+                return
+
+        self.reset_position(save=False)
+
+    def is_overlay_on_screen(self):
+        """모니터 구성이 바뀌어도 버튼을 누를 수 있을 만큼 화면에 보이는지 확인한다."""
+        rect = self.overlay.geometry()
+        for screen in QApplication.screens():
+            visible = screen.availableGeometry().intersected(rect)
+            if visible.width() >= rect.width() // 2 and visible.height() >= rect.height() // 2:
+                return True
+        return False
 
     def reset_position(self, save=True):
         screen = QApplication.primaryScreen().availableGeometry()
@@ -826,8 +870,14 @@ class AppController(QObject):
 
     def hide_overlay(self):
         self.save_overlay_position()
+
+        if not self.tray:
+            # 트레이가 없으면 숨긴 창을 되살릴 방법이 없으므로 최소화한다.
+            self.overlay.showMinimized()
+            return
+
         self.overlay.hide()
-        if self.tray and self.tray.isVisible():
+        if self.tray.isVisible():
             self.tray.showMessage(
                 APP_NAME,
                 "오버레이를 숨겼습니다. 트레이 아이콘을 눌러 다시 표시할 수 있습니다.",
@@ -836,7 +886,7 @@ class AppController(QObject):
             )
 
     def show_overlay(self):
-        self.overlay.show()
+        self.overlay.showNormal()
         self.overlay.raise_()
         self.overlay.activateWindow()
 
@@ -858,7 +908,8 @@ class AppController(QObject):
 
         show_action.triggered.connect(self.show_overlay)
         change_action.triggered.connect(self.open_match_selector)
-        reset_action.triggered.connect(self.reset_position)
+        # triggered가 넘기는 checked 값이 save 인자로 들어가지 않게 한다.
+        reset_action.triggered.connect(lambda: self.reset_position())
         quit_action.triggered.connect(self.quit_application)
 
         menu.addAction(show_action)
@@ -877,6 +928,7 @@ class AppController(QObject):
 
     def quit_application(self):
         self.save_overlay_position()
+        self.overlay.hide()
 
         if self.fetcher:
             self.fetcher.stop()

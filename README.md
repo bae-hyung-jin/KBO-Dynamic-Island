@@ -76,7 +76,12 @@ config/
 └─ config.json
 ```
 
-설정을 초기화하려면 `config/config.json`을 삭제하면 됩니다.
+실행 파일 옆에 쓸 수 없거나 macOS `.app`으로 실행하면 다음 위치에 저장합니다.
+
+- Windows: `%APPDATA%\KBOLiveScoreOverlay\config.json`
+- macOS: `~/Library/Application Support/KBOLiveScoreOverlay/config.json`
+
+설정을 초기화하려면 위 위치의 `config.json`을 삭제하면 됩니다.
 
 ## 주의사항
 
