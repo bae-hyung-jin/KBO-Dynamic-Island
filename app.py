@@ -54,6 +54,34 @@ KBO_TEAM_NAMES = {
     "KT": "KT",
 }
 
+UPCOMING_DAYS = 14
+
+# 포스트시즌 경기 ID는 연도 대신 시리즈 번호로 시작한다. (예: 77771103SSKT02026)
+POSTSEASON_ID_PREFIXES = {
+    "4444": "와일드카드",
+    "3333": "준플레이오프",
+    "5555": "플레이오프",
+    "7777": "한국시리즈",
+}
+POSTSEASON_ROUND_CODES = {
+    "kbo_ps_wd": "와일드카드",
+    "kbo_ps_sp": "준플레이오프",
+    "kbo_ps_po": "플레이오프",
+    "kbo_ps_ks": "한국시리즈",
+}
+
+
+def postseason_name(game):
+    """포스트시즌 시리즈 이름을 반환한다. 포스트시즌이 아니면 빈 문자열이다."""
+    return (
+        POSTSEASON_ROUND_CODES.get(game.get("roundCode"))
+        or POSTSEASON_ID_PREFIXES.get(str(game.get("gameId") or "")[:4], "")
+    )
+
+
+def is_kbo_game(game):
+    return game.get("categoryId") == "kbo" or bool(postseason_name(game))
+
 
 def app_base_dir():
     """일반 실행 시 py 파일 옆, exe 실행 시 exe 옆 경로를 반환한다."""
@@ -160,19 +188,30 @@ class NaverSportsClient:
         response.raise_for_status()
         return response.json()
 
-    def get_games_by_date(self, date_text):
+    def get_games_by_date(self, date_text, to_date_text=None):
         url = "https://api-gw.sports.naver.com/schedule/games"
         params = {
             "fields": "basic,schedule,baseball,manualRelayUrl",
             "upperCategoryId": "kbaseball",
             "fromDate": date_text,
-            "toDate": date_text,
+            "toDate": to_date_text or date_text,
             "size": 500,
         }
         data = self.get_json(url, params=params)
-        return data.get("result", {}).get("games", [])
+        games = data.get("result", {}).get("games", [])
+        return [game for game in games if is_kbo_game(game)]
 
-    def get_yesterday_today_games(self):
+    def get_next_games(self, today):
+        """내일부터 UPCOMING_DAYS일 안에서 가장 가까운 경기일의 경기를 반환한다."""
+        games = self.get_games_by_date(
+            (today + timedelta(days=1)).strftime("%Y-%m-%d"),
+            (today + timedelta(days=UPCOMING_DAYS)).strftime("%Y-%m-%d"),
+        )
+        next_date = min((game.get("gameDate") or "9999" for game in games), default=None)
+        return [game for game in games if game.get("gameDate") == next_date]
+
+    def get_selectable_games(self):
+        """어제와 오늘 경기. 오늘 경기가 없으면 다음 경기일의 경기도 포함한다."""
         today = now_kst().date()
         games = []
 
@@ -188,9 +227,15 @@ class NaverSportsClient:
                     raise
                 continue
 
-            for game in day_games:
-                if game.get("categoryId") == "kbo":
-                    games.append(game)
+            games.extend(day_games)
+
+            if target_date == today and not day_games:
+                # 포스트시즌 이동일이나 시리즈 사이에도 다음 경기를 고를 수 있게 한다.
+                try:
+                    games.extend(self.get_next_games(today))
+                except Exception:
+                    print("[다음 경기 조회 실패]")
+                    print(traceback.format_exc())
 
         games.sort(key=lambda item: item.get("gameDateTime", ""))
         return games
@@ -213,11 +258,7 @@ class NaverSportsClient:
 
             matches = [
                 game for game in games
-                if game.get("categoryId") == "kbo"
-                and team_code in [
-                    game.get("homeTeamCode"),
-                    game.get("awayTeamCode"),
-                ]
+                if game_has_team(game, team_code)
             ]
 
             if matches:
@@ -302,7 +343,7 @@ def day_label(game):
         return "오늘"
     if game_date == yesterday:
         return "어제"
-    return game_date
+    return "예정" if game_date > today else game_date
 
 
 def game_has_team(game, team_code):
@@ -321,6 +362,9 @@ def format_match_item(game):
     state_code, state_text = get_game_state(game)
 
     prefix = f"[{day_label(game)}] {date_text} {time_text} | "
+    series = postseason_name(game)
+    if series:
+        prefix += f"{series} | "
 
     if state_code == "RESULT":
         return f"{prefix}{away} {away_score} : {home_score} {home} | {stadium} | 경기종료"
@@ -352,6 +396,9 @@ def format_score_text(game):
     win_pitcher = game.get("winPitcherName") or "-"
     lose_pitcher = game.get("losePitcherName") or "-"
     state_code, state_text = get_game_state(game)
+    series = postseason_name(game)
+    if series:
+        away = f"[{series}] {away}"
 
     if state_code == "CANCEL":
         return (
@@ -366,7 +413,7 @@ def format_score_text(game):
         return (
             f"{away} vs {home} | {state_text}\n"
             f"{line2}\n"
-            f"선발 {away}: {away_starter} / {home}: {home_starter} | 동기화 {sync_time}"
+            f"선발 {game.get('awayTeamName', '')}: {away_starter} / {home}: {home_starter} | 동기화 {sync_time}"
         )
 
     if state_code == "RESULT":
@@ -384,7 +431,7 @@ def format_score_text(game):
 
     return (
         f"{away} {away_score} : {home_score} {home} | {state_text}\n"
-        f"투수 {away}: {away_pitcher} / {home}: {home_pitcher} | 동기화 {sync_time}"
+        f"투수 {game.get('awayTeamName', '')}: {away_pitcher} / {home}: {home_pitcher} | 동기화 {sync_time}"
     )
 
 
@@ -451,11 +498,11 @@ class MatchSelectorDialog(QDialog):
     def load_matches(self):
         self.match_combo.clear()
         self.match_list = []
-        self.match_combo.addItem("어제/오늘 경기 목록 불러오는 중...")
+        self.match_combo.addItem("경기 목록 불러오는 중...")
         QApplication.processEvents()
 
         try:
-            games = self.client.get_yesterday_today_games()
+            games = self.client.get_selectable_games()
         except Exception as error:
             self.match_combo.clear()
             self.match_combo.addItem("경기 목록 조회 실패")
@@ -464,7 +511,7 @@ class MatchSelectorDialog(QDialog):
 
         self.match_combo.clear()
         if not games:
-            self.match_combo.addItem("어제/오늘 KBO 경기가 없습니다.")
+            self.match_combo.addItem("최근 및 예정된 KBO 경기가 없습니다.")
             return
 
         self.match_list = games
@@ -490,7 +537,7 @@ class MatchSelectorDialog(QDialog):
                     return index
 
         for index, game in enumerate(self.match_list):
-            if game.get("gameDate") == today:
+            if game.get("gameDate", "") >= today:
                 return index
 
         return 0
