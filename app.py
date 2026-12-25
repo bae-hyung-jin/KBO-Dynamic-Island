@@ -34,7 +34,8 @@ from PyQt5.QtWidgets import (
     QDialog,
     QComboBox,
     QCheckBox,
-    QMessageBox,
+    QListWidget,
+    QListWidgetItem,
     QSystemTrayIcon,
     QMenu,
     QAction,
@@ -87,6 +88,9 @@ TEAM_COLORS = {
 }
 
 UPCOMING_DAYS = 14
+SEARCH_MONTHS = 6  # 비시즌에 다음 경기를 찾아볼 개월 수
+RETRY_SECONDS = 15
+SCHEDULE_CHECK_SECONDS = 3600  # 예정 경기를 보여주는 동안 일정 변경을 확인하는 간격
 
 # 포스트시즌 경기 ID는 연도 대신 시리즈 번호로 시작한다. (예: 77771103SSKT02026)
 POSTSEASON_ID_PREFIXES = {
@@ -277,6 +281,12 @@ class NaverSportsClient:
                     print("[다음 경기 조회 실패]")
                     print(traceback.format_exc())
 
+        if not games:
+            # 비시즌에는 가장 가까운 경기일의 경기를 보여준다.
+            upcoming = self.find_upcoming_game(None)
+            if upcoming:
+                games = self.get_games_by_date(upcoming.get("gameDate"))
+
         games.sort(key=lambda item: item.get("gameDateTime", ""))
         return games
 
@@ -288,26 +298,50 @@ class NaverSportsClient:
         today = now_kst().date()
 
         for target_date in [today, today - timedelta(days=1)]:
-            date_text = target_date.strftime("%Y-%m-%d")
-            try:
-                games = self.get_games_by_date(date_text)
-            except Exception:
-                print(f"[일정 조회 실패] {date_text}")
-                print(traceback.format_exc())
-                return None
-
-            matches = [
-                game for game in games
-                if game_has_team(game, team_code)
-            ]
-
+            games = self.get_games_by_date(target_date.strftime("%Y-%m-%d"))
+            matches = [game for game in games if game_has_team(game, team_code)]
             if matches:
-                matches.sort(key=lambda item: item.get("gameDateTime", ""))
-                for game in matches:
-                    if get_game_state(game)[0] not in ["RESULT", "CANCEL"]:
-                        return game
-                return matches[-1]
+                return self.pick_active_game(matches)
 
+        return None
+
+    @staticmethod
+    def pick_active_game(games):
+        games = sorted(games, key=lambda item: item.get("gameDateTime", ""))
+        for game in games:
+            if get_game_state(game)[0] not in ["RESULT", "CANCEL"]:
+                return game
+        return games[-1]
+
+    def find_start_game(self, team_code):
+        """
+        앱을 켰을 때 보여줄 경기를 찾는다.
+        응원 구단의 오늘/어제 경기, 오늘의 다른 경기, 다음 예정 경기 순서이다.
+        """
+        today = now_kst().date()
+        if team_code:
+            game = self.find_team_game(team_code)
+            if game:
+                return game
+
+        today_games = self.get_games_by_date(today.strftime("%Y-%m-%d"))
+        if today_games:
+            return self.pick_active_game(today_games)
+        return self.find_upcoming_game(team_code)
+
+    def find_upcoming_game(self, team_code):
+        """비시즌에도 다음 경기를 찾는다. 응원 구단이 있으면 그 구단 경기를 우선한다."""
+        now = now_kst()
+        today = now.strftime("%Y-%m-%d")
+        for offset in range(SEARCH_MONTHS + 1):
+            index = now.year * 12 + now.month - 1 + offset
+            games = [
+                game for game in self.get_month_games(index // 12, index % 12 + 1)
+                if game.get("gameDate", "") > today and get_game_state(game)[0] == "BEFORE"
+            ]
+            team_games = [game for game in games if team_code and game_has_team(game, team_code)]
+            if team_games or games:
+                return (team_games or games)[0]
         return None
 
     def get_month_games(self, year, month):
@@ -434,7 +468,7 @@ def day_label(game):
         return "오늘"
     if game_date == yesterday:
         return "어제"
-    return "예정" if game_date > today else game_date
+    return "예정" if game_date > today else ""
 
 
 def game_has_team(game, team_code):
@@ -442,28 +476,22 @@ def game_has_team(game, team_code):
 
 
 def format_match_item(game):
-    away = game.get("awayTeamName", "")
-    home = game.get("homeTeamName", "")
-    away_score = game.get("awayTeamScore", 0)
-    home_score = game.get("homeTeamScore", 0)
-    stadium = game.get("stadium", "")
-    game_datetime = game.get("gameDateTime", "")
-    date_text = format_date(game_datetime)
-    time_text = format_time(game_datetime)
     state_code, state_text = get_game_state(game)
+    away, home = game.get("awayTeamName", ""), game.get("homeTeamName", "")
+    if state_code in ["RESULT", "LIVE", "SUSPENDED"]:
+        match = f"{away} {to_int(game.get('awayTeamScore'))} : {to_int(game.get('homeTeamScore'))} {home}"
+    else:
+        match = f"{away} vs {home}"
 
-    prefix = f"[{day_label(game)}] {date_text} {time_text} | "
-    series = postseason_name(game)
-    if series:
-        prefix += f"{series} | "
-
-    if state_code == "RESULT":
-        return f"{prefix}{away} {away_score} : {home_score} {home} | {stadium} | 경기종료"
-
-    if state_code == "CANCEL":
-        return f"{prefix}{away} vs {home} | {stadium} | 경기취소"
-
-    return f"{prefix}{away} vs {home} | {stadium} | {state_text}"
+    status = {"RESULT": "종료", "CANCEL": "취소", "BEFORE": ""}.get(state_code, state_text)
+    parts = [
+        f"{day_label(game)} {format_short_date(game.get('gameDate', ''))} {format_time(game.get('gameDateTime', ''))}",
+        match,
+        game.get("stadium"),
+        postseason_name(game),
+        status,
+    ]
+    return "   ".join(part for part in parts if part)
 
 
 def to_int(value):
@@ -520,6 +548,12 @@ def format_score_alert(previous, game):
     )
 
 
+def days_left_text(game):
+    start_time = parse_game_datetime(game.get("gameDateTime", ""))
+    days = (start_time.date() - now_kst().date()).days if start_time else 0
+    return f"D-{days}" if days > 0 else ""
+
+
 def build_view(game):
     """경기 정보를 아일랜드에 그릴 값으로 바꾼다."""
     state_code, state_text = get_game_state(game)
@@ -553,7 +587,7 @@ def build_view(game):
     info = [
         postseason_name(game),
         game.get("stadium"),
-        day_text if state_code != "BEFORE" else "",
+        day_text if state_code != "BEFORE" else days_left_text(game),
         start_text if state_code != "BEFORE" else "",
         game.get("broadChannel"),
     ]
@@ -578,6 +612,153 @@ def build_view(game):
 # 전체 일정 창
 # ============================================================
 
+def island_font(size, weight=QFont.DemiBold):
+    font = QFont()
+    font.setFamilies([
+        "Pretendard",
+        "Apple SD Gothic Neo",
+        "Malgun Gothic",
+        "Noto Sans CJK KR",
+        "Noto Sans KR",
+    ])
+    font.setPixelSize(size)
+    font.setWeight(weight)
+    return font
+
+
+DIALOG_STYLE = """
+    QLabel { color: #EBEBF0; background: transparent; }
+    QLabel#hint { color: #98989F; }
+    QPushButton {
+        color: #EBEBF0;
+        background-color: #1F1F21;
+        border: 0;
+        border-radius: 16px;
+        padding: 0 16px;
+        min-height: 32px;
+    }
+    QPushButton:hover { background-color: #3A3A3C; }
+    QPushButton:pressed { background-color: #545456; }
+    QPushButton#primary { color: #000000; background-color: #30D158; }
+    QPushButton#primary:hover { background-color: #4ADE70; }
+    QPushButton#close { min-height: 28px; max-height: 28px; border-radius: 14px; padding: 0; }
+    QComboBox {
+        color: #EBEBF0;
+        background-color: #1F1F21;
+        border: 0;
+        border-radius: 16px;
+        padding: 0 30px 0 14px;
+        min-height: 32px;
+    }
+    QComboBox:hover { background-color: #3A3A3C; }
+    QComboBox::drop-down { border: 0; width: 26px; }
+    QComboBox::down-arrow { image: none; }
+    QComboBox QAbstractItemView {
+        color: #EBEBF0;
+        background-color: #1F1F21;
+        border: 1px solid #3A3A3C;
+        selection-color: #FFFFFF;
+        selection-background-color: #3A3A3C;
+        outline: 0;
+    }
+    QCheckBox { color: #D1D1D6; background: transparent; spacing: 8px; }
+    QCheckBox::indicator { width: 16px; height: 16px; border-radius: 8px; background-color: #3A3A3C; }
+    QCheckBox::indicator:checked { background-color: #30D158; }
+    QListWidget, QTableWidget {
+        color: #EBEBF0;
+        background-color: #111112;
+        border: 0;
+        border-radius: 18px;
+        padding: 6px;
+        outline: 0;
+        gridline-color: transparent;
+    }
+    QListWidget::item { min-height: 38px; padding: 0 12px; border-radius: 12px; }
+    QListWidget::item:hover { background-color: #1F1F21; }
+    QListWidget::item:selected { color: #FFFFFF; background-color: #2C2C2E; }
+    QTableWidget::item { border-bottom: 1px solid #1F1F21; }
+    QTableWidget::item:selected { color: #FFFFFF; background-color: #2C2C2E; }
+    QHeaderView, QHeaderView::section {
+        color: #98989F;
+        background-color: #111112;
+        border: 0;
+        min-height: 28px;
+    }
+    QScrollBar:vertical { background: transparent; width: 8px; margin: 6px 0; }
+    QScrollBar::handle:vertical { background: #48484A; border-radius: 4px; min-height: 30px; }
+    QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+    QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+"""
+
+
+class IslandComboBox(QComboBox):
+    """스타일시트로 사라지는 펼침 화살표를 직접 그리는 콤보박스."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor("#98989F"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        x, y = self.width() - 18, self.height() / 2
+        painter.drawPolyline(QPolygonF([QPointF(x - 4, y - 2), QPointF(x, y + 2), QPointF(x + 4, y - 2)]))
+
+
+class IslandDialog(QDialog):
+    """아일랜드와 같은 검고 둥근 창. 빈 곳을 끌어 옮길 수 있다."""
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.drag_offset = None
+        self.setWindowTitle(title)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setFont(island_font(13))
+        self.setStyleSheet(DIALOG_STYLE)
+
+        self.content = QVBoxLayout(self)
+        self.content.setContentsMargins(24, 18, 24, 22)
+        self.content.setSpacing(14)
+
+        header = QHBoxLayout()
+        title_label = QLabel(title)
+        title_label.setFont(island_font(18, QFont.Bold))
+        close_button = QPushButton("✕")
+        close_button.setObjectName("close")
+        close_button.setFixedWidth(28)
+        close_button.setAutoDefault(False)
+        close_button.clicked.connect(self.reject)
+        header.addWidget(title_label)
+        header.addStretch(1)
+        header.addWidget(close_button)
+        self.content.addLayout(header)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(255, 255, 255, 40), 1))
+        painter.setBrush(QColor(0, 0, 0))
+        painter.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 30, 30)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 부모인 작은 아일랜드가 아니라 화면을 기준으로 가운데에 놓는다.
+        parent = self.parentWidget()
+        point = parent.geometry().center() if parent else QCursor.pos()
+        screen = QApplication.screenAt(point) or QApplication.primaryScreen()
+        self.move(screen.availableGeometry().center() - self.rect().center())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.drag_offset = event.globalPos() - self.pos()
+
+    def mouseMoveEvent(self, event):
+        if self.drag_offset is not None:
+            self.move(event.globalPos() - self.drag_offset)
+
+    def mouseReleaseEvent(self, event):
+        self.drag_offset = None
+
+
 class MonthLoader(QThread):
     """화면이 멈추지 않도록 한 달 일정을 별도 스레드에서 조회한다."""
     loaded = pyqtSignal(object, object)  # (연, 월), 경기 목록 또는 None
@@ -600,29 +781,29 @@ class MonthLoader(QThread):
         self.loaded.emit(self.year_month, games)
 
 
-class ScheduleDialog(QDialog):
+class ScheduleDialog(IslandDialog):
     COLUMNS = ["날짜", "시간", "원정", "점수", "홈", "구장", "상태", "구분"]
 
     def __init__(self, favorite_team_code=None, parent=None):
-        super().__init__(parent)
+        super().__init__("전체 일정", parent)
         self.selected_game_id = None
         self.months = {}
         self.rows = []
         today = now_kst().date()
         self.year_month = (today.year, today.month)
 
-        self.setWindowTitle("KBO 전체 일정")
-        self.resize(820, 560)
-        layout = QVBoxLayout(self)
+        self.resize(860, 600)
+        layout = self.content
 
         controls = QHBoxLayout()
-        self.previous_button = QPushButton("◀ 이전 달")
+        self.previous_button = QPushButton("이전 달")
         self.month_label = QLabel()
         self.month_label.setAlignment(Qt.AlignCenter)
         self.month_label.setMinimumWidth(130)
-        self.next_button = QPushButton("다음 달 ▶")
+        self.month_label.setFont(island_font(15, QFont.Bold))
+        self.next_button = QPushButton("다음 달")
         self.today_button = QPushButton("이번 달")
-        self.team_combo = QComboBox()
+        self.team_combo = IslandComboBox()
         self.team_combo.addItem("전체 구단", None)
         for code, name in KBO_TEAM_NAMES.items():
             self.team_combo.addItem(name, code)
@@ -638,6 +819,11 @@ class ScheduleDialog(QDialog):
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setShowGrid(False)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.horizontalHeader().setHighlightSections(False)
+        self.table.horizontalHeader().setFont(island_font(12))
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -646,11 +832,11 @@ class ScheduleDialog(QDialog):
 
         bottom = QHBoxLayout()
         self.status_label = QLabel()
+        self.status_label.setObjectName("hint")
         self.show_button = QPushButton("이 경기 보기")
-        self.close_button = QPushButton("닫기")
+        self.show_button.setObjectName("primary")
         bottom.addWidget(self.status_label, 1)
         bottom.addWidget(self.show_button)
-        bottom.addWidget(self.close_button)
         layout.addLayout(bottom)
 
         self.previous_button.clicked.connect(lambda: self.move_month(-1))
@@ -660,7 +846,6 @@ class ScheduleDialog(QDialog):
         self.team_combo.currentIndexChanged.connect(lambda: self.fill_table())
         self.table.itemDoubleClicked.connect(lambda: self.accept_selected_game())
         self.show_button.clicked.connect(self.accept_selected_game)
-        self.close_button.clicked.connect(self.reject)
         # Enter가 월 이동 버튼을 누르지 않게 한다.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
@@ -736,8 +921,9 @@ class ScheduleDialog(QDialog):
                 item = QTableWidgetItem(str(value or ""))
                 item.setTextAlignment(Qt.AlignCenter)
                 if game_date == today:
-                    item.setBackground(QColor(255, 236, 179))
-                    item.setForeground(QColor(20, 20, 20))
+                    item.setForeground(QColor("#30D158"))
+                elif state_code in ["RESULT", "CANCEL"]:
+                    item.setForeground(QColor("#98989F"))
                 self.table.setItem(row, column, item)
             if scroll_row is None and game_date >= today:
                 scroll_row = row
@@ -759,89 +945,102 @@ class ScheduleDialog(QDialog):
 # 경기 선택 창
 # ============================================================
 
-class MatchSelectorDialog(QDialog):
-    def __init__(self, client, favorite_team_code=None, parent=None):
-        super().__init__(parent)
-        self.client = client
+class MatchLoader(QThread):
+    loaded = pyqtSignal(object)  # 경기 목록 또는 None
+    active = set()
+
+    def __init__(self):
+        super().__init__()
+        MatchLoader.active.add(self)
+        self.finished.connect(lambda: MatchLoader.active.discard(self))
+
+    def run(self):
+        try:
+            games = NaverSportsClient().get_selectable_games()
+        except Exception:
+            print("[경기 목록 조회 실패]")
+            print(traceback.format_exc())
+            games = None
+        self.loaded.emit(games)
+
+
+class MatchSelectorDialog(IslandDialog):
+    def __init__(self, favorite_team_code=None, parent=None):
+        super().__init__("경기 선택", parent)
         self.favorite_team_code = favorite_team_code
         self.match_list = []
         self.selected_game_id = None
         self.selected_default_team_code = None
         self.save_default_team = False
+        self.resize(620, 420)
 
-        self.setWindowTitle("KBO 경기 선택")
-        self.resize(940, 205)
+        self.match_view = QListWidget()
+        self.match_view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.content.addWidget(self.match_view, 1)
 
-        main_layout = QVBoxLayout(self)
-
-        self.match_combo = QComboBox()
-        main_layout.addWidget(self.match_combo)
+        self.status_label = QLabel()
+        self.status_label.setObjectName("hint")
+        self.content.addWidget(self.status_label)
 
         options = QHBoxLayout()
-        self.save_check = QCheckBox("다음 실행부터 선택한 구단 경기 자동 표시")
-        self.team_combo = QComboBox()
-        self.team_combo.setMinimumWidth(150)
-
+        self.save_check = QCheckBox("응원 구단으로 저장하고 켤 때마다 자동 표시")
+        self.team_combo = IslandComboBox()
+        self.team_combo.setMinimumWidth(110)
         for code, name in KBO_TEAM_NAMES.items():
             self.team_combo.addItem(name, code)
-
-        options.addWidget(self.save_check)
         options.addWidget(self.team_combo)
+        options.addWidget(self.save_check)
         options.addStretch(1)
-        main_layout.addLayout(options)
+        self.content.addLayout(options)
 
         buttons = QHBoxLayout()
         self.refresh_button = QPushButton("새로고침")
         self.schedule_button = QPushButton("전체 일정")
-        self.start_button = QPushButton("시작")
-        self.cancel_button = QPushButton("취소")
+        self.start_button = QPushButton("이 경기 보기")
+        self.start_button.setObjectName("primary")
         buttons.addWidget(self.refresh_button)
         buttons.addWidget(self.schedule_button)
+        buttons.addStretch(1)
         buttons.addWidget(self.start_button)
-        buttons.addWidget(self.cancel_button)
-        main_layout.addLayout(buttons)
+        self.content.addLayout(buttons)
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
 
         self.refresh_button.clicked.connect(self.load_matches)
         self.schedule_button.clicked.connect(self.open_schedule)
         self.start_button.clicked.connect(self.accept_selected_match)
-        self.cancel_button.clicked.connect(self.reject)
-        self.match_combo.currentIndexChanged.connect(self.select_relevant_team)
+        self.match_view.itemDoubleClicked.connect(lambda: self.accept_selected_match())
+        self.match_view.currentRowChanged.connect(self.select_relevant_team)
+        # 구단을 직접 고르면 저장하려는 뜻이므로 체크까지 해 준다.
+        self.team_combo.activated.connect(lambda: self.save_check.setChecked(True))
 
-        self.restore_team_selection()
+        if favorite_team_code:
+            self.team_combo.setCurrentIndex(max(self.team_combo.findData(favorite_team_code), 0))
         self.load_matches()
 
-    def restore_team_selection(self):
-        if not self.favorite_team_code:
-            return
-        for index in range(self.team_combo.count()):
-            if self.team_combo.itemData(index) == self.favorite_team_code:
-                self.team_combo.setCurrentIndex(index)
-                break
-
     def load_matches(self):
-        self.match_combo.clear()
         self.match_list = []
-        self.match_combo.addItem("경기 목록 불러오는 중...")
-        QApplication.processEvents()
+        self.match_view.clear()
+        self.status_label.setText("경기 목록을 불러오는 중...")
+        self.refresh_button.setEnabled(False)
+        loader = MatchLoader()
+        loader.loaded.connect(self.receive_matches)
+        loader.start()
 
-        try:
-            games = self.client.get_selectable_games()
-        except Exception as error:
-            self.match_combo.clear()
-            self.match_combo.addItem("경기 목록 조회 실패")
-            QMessageBox.warning(self, "오류", f"경기 목록 조회 실패:\n{error}")
+    def receive_matches(self, games):
+        self.refresh_button.setEnabled(True)
+        if games is None:
+            self.status_label.setText("목록을 불러오지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요.")
             return
-
-        self.match_combo.clear()
         if not games:
-            self.match_combo.addItem("최근 및 예정된 KBO 경기가 없습니다.")
+            self.status_label.setText("가까운 날짜에 경기가 없어요. 전체 일정에서 고를 수 있어요.")
             return
 
         self.match_list = games
         for game in games:
-            self.match_combo.addItem(format_match_item(game))
-
-        self.match_combo.setCurrentIndex(self.default_match_index())
+            self.match_view.addItem(QListWidgetItem(format_match_item(game)))
+        self.match_view.setCurrentRow(self.default_match_index())
+        self.status_label.setText("더블클릭하면 바로 표시돼요.")
 
     def default_match_index(self):
         if not self.match_list:
@@ -851,13 +1050,10 @@ class MatchSelectorDialog(QDialog):
         yesterday = (now_kst().date() - timedelta(days=1)).strftime("%Y-%m-%d")
 
         if self.favorite_team_code:
-            for index, game in enumerate(self.match_list):
-                if game.get("gameDate") == today and game_has_team(game, self.favorite_team_code):
-                    return index
-
-            for index, game in enumerate(self.match_list):
-                if game.get("gameDate") == yesterday and game_has_team(game, self.favorite_team_code):
-                    return index
+            for target_date in [today, yesterday]:
+                for index, game in enumerate(self.match_list):
+                    if game.get("gameDate") == target_date and game_has_team(game, self.favorite_team_code):
+                        return index
 
         for index, game in enumerate(self.match_list):
             if game.get("gameDate", "") >= today:
@@ -865,19 +1061,13 @@ class MatchSelectorDialog(QDialog):
 
         return 0
 
-    def select_relevant_team(self):
-        if self.favorite_team_code:
+    def select_relevant_team(self, index):
+        """저장된 구단이 없으면 고른 경기의 원정 구단을 미리 선택해 둔다."""
+        if self.favorite_team_code or self.save_check.isChecked() or not 0 <= index < len(self.match_list):
             return
-
-        index = self.match_combo.currentIndex()
-        if not self.match_list or index < 0 or index >= len(self.match_list):
-            return
-
-        away_code = self.match_list[index].get("awayTeamCode")
-        for team_index in range(self.team_combo.count()):
-            if self.team_combo.itemData(team_index) == away_code:
-                self.team_combo.setCurrentIndex(team_index)
-                break
+        team_index = self.team_combo.findData(self.match_list[index].get("awayTeamCode"))
+        if team_index >= 0:
+            self.team_combo.setCurrentIndex(team_index)
 
     def open_schedule(self):
         dialog = ScheduleDialog(self.favorite_team_code, parent=self)
@@ -885,19 +1075,17 @@ class MatchSelectorDialog(QDialog):
             self.finish_selection(dialog.selected_game_id)
 
     def accept_selected_match(self):
-        index = self.match_combo.currentIndex()
-        if not self.match_list or index < 0:
-            QMessageBox.warning(self, "오류", "선택할 경기가 없습니다.")
-            return
-
-        self.finish_selection(self.match_list[index].get("gameId"))
+        index = self.match_view.currentRow()
+        if 0 <= index < len(self.match_list):
+            self.finish_selection(self.match_list[index].get("gameId"))
+        elif self.save_check.isChecked():
+            # 경기가 없는 날에도 응원 구단만 저장할 수 있게 한다.
+            self.finish_selection(None)
+        else:
+            self.status_label.setText("먼저 경기를 골라 주세요.")
 
     def finish_selection(self, game_id):
         self.selected_game_id = game_id
-        if not self.selected_game_id:
-            QMessageBox.warning(self, "오류", "경기 ID를 찾지 못했습니다.")
-            return
-
         self.save_default_team = self.save_check.isChecked()
         self.selected_default_team_code = self.team_combo.currentData()
         self.accept()
@@ -906,6 +1094,26 @@ class MatchSelectorDialog(QDialog):
 # ============================================================
 # 스코어 갱신 스레드
 # ============================================================
+
+class StartGameFinder(QThread):
+    """앱을 켰을 때 보여줄 경기를 화면을 막지 않고 찾는다."""
+    found = pyqtSignal(object)  # 경기 정보, 없으면 None
+    failed = pyqtSignal()
+
+    def __init__(self, team_code, parent=None):
+        super().__init__(parent)
+        self.team_code = team_code
+
+    def run(self):
+        try:
+            game = NaverSportsClient().find_start_game(self.team_code)
+        except Exception:
+            print("[시작 경기 조회 실패]")
+            print(traceback.format_exc())
+            self.failed.emit()
+            return
+        self.found.emit(game)
+
 
 class ScoreFetcher(QThread):
     fetch_failed = pyqtSignal(str, str)  # 경기 ID, 안내 문구
@@ -927,6 +1135,9 @@ class ScoreFetcher(QThread):
             self.wake_event.clear()
             game_id = self.game_id
             game = None
+            if not game_id:
+                self.wake_event.wait()
+                continue
 
             try:
                 game = self.client.get_game_detail(game_id)
@@ -999,6 +1210,8 @@ class ScoreFetcher(QThread):
 
         seconds_left = (start_time - now_kst()).total_seconds()
 
+        if seconds_left > 86400:
+            return 3600
         if seconds_left > 1800:
             return 300
         if seconds_left > 600:
@@ -1024,20 +1237,6 @@ class ScoreFetcher(QThread):
 # ============================================================
 # 다이나믹 아일랜드형 오버레이
 # ============================================================
-
-def island_font(size, weight=QFont.DemiBold):
-    font = QFont()
-    font.setFamilies([
-        "Pretendard",
-        "Apple SD Gothic Neo",
-        "Malgun Gothic",
-        "Noto Sans CJK KR",
-        "Noto Sans KR",
-    ])
-    font.setPixelSize(size)
-    font.setWeight(weight)
-    return font
-
 
 class ScoreOverlay(QWidget):
     """평소에는 작은 알약, 마우스를 올리거나 득점하면 펼쳐지는 점수판."""
@@ -1132,6 +1331,16 @@ class ScoreOverlay(QWidget):
         )
         self.update()
 
+    def show_message(self, text):
+        """아직 보여줄 경기가 없을 때의 안내."""
+        self.message = text
+        self.update()
+
+    def peek(self, milliseconds=5000):
+        """처음 켰을 때 잠시 펼쳐서 어떤 기능이 있는지 보여준다."""
+        self.set_expanded(True)
+        self.collapse_timer.start(milliseconds)
+
     def update_game(self, game_id, game):
         # 경기 변경 직전에 조회한 이전 경기의 결과는 무시한다.
         if game_id == self.game_id:
@@ -1155,7 +1364,8 @@ class ScoreOverlay(QWidget):
 
     def end_alert(self):
         self.alert_side = None
-        self.collapse_if_idle()
+        if not self.collapse_timer.isActive():
+            self.collapse_if_idle()
         self.update()
 
     # ---------- 크기와 위치 ----------
@@ -1266,7 +1476,9 @@ class ScoreOverlay(QWidget):
         expanded_opacity = min(1.0, max(0.0, (self.progress - 0.5) * 2))
 
         if not self.view:
-            self.draw_text(painter, QRectF(0, 0, width, COMPACT_SIZE[1]), self.message, 14, self.GRAY)
+            # 펼쳤을 때는 버튼 위쪽 공간의 가운데에 안내를 놓는다.
+            space = COMPACT_SIZE[1] + (height - 48 - COMPACT_SIZE[1]) * min(max(self.progress, 0), 1)
+            self.draw_text(painter, QRectF(0, 0, width, space), self.message, 14, self.GRAY)
             return
         if compact_opacity > 0:
             painter.setOpacity(compact_opacity)
@@ -1370,27 +1582,26 @@ class AppController(QObject):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.client = NaverSportsClient()
         self.config = load_config()
         self.overlay = None
         self.fetcher = None
         self.tray = None
         self.selector_open = False
         self.last_scores = None  # (경기 ID, 원정 점수, 홈 점수)
+        self.finder = None
+        self.auto_game_id = None  # 사용자가 고르지 않고 앱이 정한 경기
+        self.quitting = False
+        self.schedule_timer = QTimer(self)
+        self.schedule_timer.timeout.connect(self.check_schedule_change)
 
     def start(self):
-        game_id = self.select_initial_game()
-        if not game_id:
-            self.app.quit()
-            return
-
-        self.overlay = ScoreOverlay(game_id)
+        self.overlay = ScoreOverlay()
         self.connect_overlay_buttons()
         self.restore_or_reset_position()
         self.overlay.show()
 
         # requests.Session을 스레드끼리 공유하지 않도록 별도 클라이언트를 사용한다.
-        self.fetcher = ScoreFetcher(NaverSportsClient(), game_id)
+        self.fetcher = ScoreFetcher(NaverSportsClient(), None)
         self.fetcher.game_fetched.connect(self.overlay.update_game)
         self.fetcher.fetch_failed.connect(self.overlay.show_failure)
         self.fetcher.game_fetched.connect(self.notify_score_change)
@@ -1399,6 +1610,42 @@ class AppController(QObject):
         self.fetcher.start()
 
         self.create_tray()
+        self.overlay.peek()
+        self.find_start_game()
+        self.schedule_timer.start(SCHEDULE_CHECK_SECONDS * 1000)
+
+    def check_schedule_change(self):
+        """앞으로 열릴 경기나 빈 화면을 보여주는 중이면 바뀐 일정으로 다시 찾는다."""
+        view = self.overlay.view
+        waiting = not self.overlay.game_id or (
+            self.overlay.game_id == self.auto_game_id and view and view["state"] in ["BEFORE", "CANCEL"]
+        )
+        if waiting:
+            self.find_start_game()
+
+    def find_start_game(self):
+        if self.quitting or (self.finder and self.finder.isRunning()):
+            return
+        self.finder = StartGameFinder(self.config.get("favorite_team_code"), self)
+        self.finder.found.connect(self.receive_start_game)
+        self.finder.failed.connect(self.retry_start_game)
+        self.finder.start()
+
+    def receive_start_game(self, game):
+        # 찾는 동안 사용자가 직접 경기를 골랐다면 그대로 둔다.
+        if self.overlay.game_id != self.auto_game_id:
+            return
+        game_id = game.get("gameId") if game else None
+        if not game_id:
+            self.overlay.show_message("예정된 경기가 없어요")
+        elif game_id != self.overlay.game_id:
+            self.auto_game_id = game_id
+            self.show_game(game_id)
+
+    def retry_start_game(self):
+        if not self.overlay.game_id:
+            self.overlay.show_message("연결이 불안정해요")
+            QTimer.singleShot(RETRY_SECONDS * 1000, self.find_start_game)
 
     def connect_overlay_buttons(self):
         self.overlay.change_game_requested.connect(self.open_match_selector)
@@ -1407,23 +1654,6 @@ class AppController(QObject):
         self.overlay.hide_requested.connect(self.hide_overlay)
         self.overlay.quit_requested.connect(self.quit_application)
 
-    def select_initial_game(self):
-        favorite_team = self.config.get("favorite_team_code")
-        if favorite_team:
-            game = self.client.find_team_game(favorite_team)
-            if game:
-                return game.get("gameId")
-
-        selector = MatchSelectorDialog(
-            self.client,
-            favorite_team_code=favorite_team,
-        )
-        if selector.exec_() != QDialog.Accepted:
-            return None
-
-        self.apply_selector_preferences(selector)
-        return selector.selected_game_id
-
     def open_match_selector(self):
         if self.selector_open:
             return
@@ -1431,7 +1661,6 @@ class AppController(QObject):
         self.selector_open = True
         try:
             selector = MatchSelectorDialog(
-                self.client,
                 favorite_team_code=self.config.get("favorite_team_code"),
                 parent=self.overlay,
             )
@@ -1440,7 +1669,14 @@ class AppController(QObject):
                 return
 
             self.apply_selector_preferences(selector)
-            self.show_game(selector.selected_game_id)
+            if selector.selected_game_id:
+                self.choose_game(selector.selected_game_id)
+            else:
+                # 응원 구단만 저장했으면 그 구단의 경기를 다시 찾는다.
+                self.auto_game_id = None
+                self.overlay.set_game_id(None)
+                self.fetcher.game_id = None
+                self.find_start_game()
             self.show_overlay()
         finally:
             self.selector_open = False
@@ -1453,10 +1689,15 @@ class AppController(QObject):
         try:
             dialog = ScheduleDialog(self.config.get("favorite_team_code"), parent=self.overlay)
             if dialog.exec_() == QDialog.Accepted and dialog.selected_game_id:
-                self.show_game(dialog.selected_game_id)
+                self.choose_game(dialog.selected_game_id)
                 self.show_overlay()
         finally:
             self.selector_open = False
+
+    def choose_game(self, game_id):
+        """사용자가 직접 고른 경기는 일정 확인으로 바꾸지 않는다."""
+        self.auto_game_id = None
+        self.show_game(game_id)
 
     def show_game(self, game_id):
         self.overlay.set_game_id(game_id)
@@ -1465,6 +1706,7 @@ class AppController(QObject):
     def switch_to_next_game(self, finished_id, next_id):
         # 그 사이 사용자가 다른 경기를 골랐다면 바꾸지 않는다.
         if self.overlay.game_id == finished_id:
+            self.auto_game_id = next_id
             self.show_game(next_id)
 
     def update_auto_switch(self):
@@ -1604,13 +1846,17 @@ class AppController(QObject):
             self.show_overlay()
 
     def quit_application(self):
+        self.quitting = True
         self.save_overlay_position()
         self.overlay.hide()
 
         if self.fetcher:
             self.fetcher.stop()
 
-        for loader in list(MonthLoader.active):
+        loaders = [*MonthLoader.active, *MatchLoader.active]
+        if self.finder:
+            loaders.append(self.finder)
+        for loader in loaders:
             loader.wait((sum(REQUEST_TIMEOUT) + 2) * 1000)
 
         if self.tray:
