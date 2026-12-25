@@ -1881,6 +1881,9 @@ def main():
     app.controller = controller
 
     QTimer.singleShot(0, controller.start)
+    if "--self-test" in sys.argv:
+        # 빌드 서버에서 EXE가 화면을 띄우고 정상 종료되는지 확인할 때 쓴다.
+        QTimer.singleShot(3000, controller.quit_application)
     exit_code = app.exec_()
 
     if controller.fetcher and controller.fetcher.isRunning():
