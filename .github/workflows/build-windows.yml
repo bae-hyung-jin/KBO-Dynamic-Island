@@ -35,8 +35,8 @@ jobs:
           foreach ($attempt in 1..4) {
             python -m PyInstaller --clean --noconfirm --onefile --noconsole --name KBO실시간스코어 app.py
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $files = python -m PyInstaller.utils.cliutils.archive_viewer --list $exe | Out-String
-            if ($files -match 'qwindows\.dll') {
+            python -c "import sys; from PyInstaller.archive.readers import CArchiveReader; sys.exit(not any('qwindows.dll' in name for name in CArchiveReader(sys.argv[1]).toc))" $exe
+            if ($LASTEXITCODE -eq 0) {
               Write-Host "Qt 화면 부품 확인 (시도 $attempt)"
               exit 0
             }
