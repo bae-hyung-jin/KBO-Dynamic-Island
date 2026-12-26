@@ -2,13 +2,13 @@
 
 KBO 경기 점수를 화면 위쪽에 작게 띄워 주는 Windows, macOS용 프로그램입니다. 평소에는 작은 알약 모양이고, 마우스를 올리거나 득점하면 펼쳐집니다.
 
-**[최신 버전 내려받기](https://github.com/bae-hyung-jin/kbo-live-score-overlay/releases/latest)**
+**[최신 버전 내려받기](https://github.com/bae-hyung-jin/KBO-Dynamic-Island/releases/latest)**
 
 ![이전 화면과 새 화면 비교](docs/images/v2-before-after.png)
 
 ## 설치
 
-[Releases](https://github.com/bae-hyung-jin/kbo-live-score-overlay/releases/latest)에서 컴퓨터에 맞는 파일을 받습니다. Python은 필요 없습니다.
+[Releases](https://github.com/bae-hyung-jin/KBO-Dynamic-Island/releases/latest)에서 컴퓨터에 맞는 파일을 받습니다. Python은 필요 없습니다.
 
 | 컴퓨터 | 파일 |
 | --- | --- |
@@ -86,8 +86,8 @@ Mac 종류는 `Apple 메뉴 → 이 Mac에 관하여`에서 확인할 수 있습
 Python 3.10 이상을 권장합니다.
 
 ```bash
-git clone https://github.com/bae-hyung-jin/kbo-live.git
-cd kbo-live/overlay
+git clone https://github.com/bae-hyung-jin/KBO-Dynamic-Island.git
+cd KBO-Dynamic-Island/overlay
 ```
 
 Windows PowerShell:

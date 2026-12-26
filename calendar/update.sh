@@ -7,6 +7,9 @@ cd "$(dirname "$(readlink -f "$0")")"
 exec 9> "$(git rev-parse --git-dir)/update.lock"
 flock -n 9 || exit 0
 
+# 다른 곳에서 올린 코드를 먼저 받아야 push가 거절되지 않는다.
+timeout 120 git pull -q --rebase origin main
+
 mkdir -p calendars
 echo "[$(date '+%F %T')] $(python3 build_calendar.py calendars)"
 git add calendars

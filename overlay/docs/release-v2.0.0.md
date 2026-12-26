@@ -2,15 +2,15 @@
 
 ## 어떻게 바뀌었나
 
-![이전 화면과 새 화면 비교](https://github.com/bae-hyung-jin/kbo-live-score-overlay/raw/57514b65bd46f5c6f39592c8caff8701d2af167e/docs/images/v2-before-after.png)
+![이전 화면과 새 화면 비교](https://github.com/bae-hyung-jin/KBO-Dynamic-Island/raw/57514b65bd46f5c6f39592c8caff8701d2af167e/docs/images/v2-before-after.png)
 
 평소에는 작은 알약 모양이고, 마우스를 올리거나 득점하면 펼쳐집니다.
 
-![경기 상황별 화면](https://github.com/bae-hyung-jin/kbo-live-score-overlay/raw/57514b65bd46f5c6f39592c8caff8701d2af167e/docs/images/v2-states.png)
+![경기 상황별 화면](https://github.com/bae-hyung-jin/KBO-Dynamic-Island/raw/57514b65bd46f5c6f39592c8caff8701d2af167e/docs/images/v2-states.png)
 
 볼카운트, 아웃, 주자, 타자와 투수를 보여주고 득점하면 알려줍니다.
 
-![경기 선택과 전체 일정](https://github.com/bae-hyung-jin/kbo-live-score-overlay/raw/57514b65bd46f5c6f39592c8caff8701d2af167e/docs/images/v2-windows.png)
+![경기 선택과 전체 일정](https://github.com/bae-hyung-jin/KBO-Dynamic-Island/raw/57514b65bd46f5c6f39592c8caff8701d2af167e/docs/images/v2-windows.png)
 
 포스트시즌을 포함한 월별 전체 일정을 볼 수 있고, 응원 구단의 다음 경기로 자동 전환합니다.
 
