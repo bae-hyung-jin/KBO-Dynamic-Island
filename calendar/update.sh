@@ -4,9 +4,10 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 # 앞선 실행이 아직 끝나지 않았으면 건너뛴다.
-exec 9> .git/update.lock
+exec 9> "$(git rev-parse --git-dir)/update.lock"
 flock -n 9 || exit 0
 
+mkdir -p calendars
 echo "[$(date '+%F %T')] $(python3 build_calendar.py calendars)"
 git add calendars
 git diff --cached --quiet || git commit -qm "일정 업데이트 $(date '+%F %H:%M')"

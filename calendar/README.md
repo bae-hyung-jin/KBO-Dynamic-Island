@@ -20,3 +20,13 @@ KBO 일정을 캘린더 앱에서 구독할 수 있는 파일입니다. 6시간�
 
 - 캘린더 앱에 반영되기까지 몇 시간에서 하루쯤 걸릴 수 있습니다.
 - 네이버 스포츠의 비공식 API를 사용하는 개인 프로젝트이며, KBO나 네이버와 관련이 없습니다.
+
+## 만드는 방법
+
+`build_calendar.py`가 일정을 받아 `calendars` 폴더에 `.ics` 파일을 만들고, `update.sh`가 바뀐 내용을 GitHub에 올립니다. 추가 패키지 없이 Python 3.9 이상에서 실행됩니다.
+
+```bash
+python3 build_calendar.py calendars
+```
+
+위 구독 주소의 파일은 [kbo-calendar](https://github.com/bae-hyung-jin/kbo-calendar) 저장소에서 갱신됩니다.

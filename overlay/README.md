@@ -86,8 +86,8 @@ Mac 종류는 `Apple 메뉴 → 이 Mac에 관하여`에서 확인할 수 있습
 Python 3.10 이상을 권장합니다.
 
 ```bash
-git clone https://github.com/bae-hyung-jin/kbo-live-score-overlay.git
-cd kbo-live-score-overlay
+git clone https://github.com/bae-hyung-jin/kbo-live.git
+cd kbo-live/overlay
 ```
 
 Windows PowerShell:
@@ -124,4 +124,4 @@ python app.py
 - 네이버 스포츠의 비공식 API를 사용합니다. 네이버가 API를 바꾸면 일부 기능이 동작하지 않을 수 있습니다.
 - KBO나 네이버의 공식 프로그램이 아니며, 구단 로고와 공식 이미지는 포함하지 않았습니다.
 
-이 앱을 만들며 사람과 AI가 주고받은 기록은 [인간 vs AI](HUMAN_VS_AI.md)에 있습니다. 라이선스는 [MIT](LICENSE)입니다.
+이 앱을 만들며 사람과 AI가 주고받은 기록은 [인간 vs AI](HUMAN_VS_AI.md)에 있습니다. 라이선스는 [MIT](../LICENSE)입니다.

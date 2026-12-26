@@ -2,8 +2,8 @@ name: Build macOS App
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths: [overlay/**, .github/workflows/build-macos.yml]
   workflow_dispatch:
 
 env:
@@ -11,6 +11,10 @@ env:
   # 실행 파일 이름이 한글이면 codesign이 죽어서 안쪽 이름은 영문으로 둔다.
   BIN_NAME: KBOLiveScore
   APP_VERSION: "2.0.0"
+
+defaults:
+  run:
+    working-directory: overlay
 
 jobs:
   build-macos:
@@ -121,12 +125,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: screenshot-${{ matrix.label }}
-          path: screen-*.png
+          path: overlay/screen-*.png
           if-no-files-found: ignore
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
           name: KBO-Live-Score-macOS-${{ matrix.label }}
-          path: ${{ env.DMG }}
+          path: overlay/${{ env.DMG }}
           if-no-files-found: error
