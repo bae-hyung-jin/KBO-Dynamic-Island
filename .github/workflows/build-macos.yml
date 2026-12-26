@@ -6,9 +6,27 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  APP_NAME: KBO실시간스코어
+  APP_VERSION: "2.0.0"
+
 jobs:
   build-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            label: AppleSilicon
+          - runner: macos-15-intel
+            arch: x86_64
+            label: Intel
+
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      DMG: KBO-Live-Score-v2.0.0-${{ matrix.label }}.dmg
 
     steps:
       - name: Checkout repository
@@ -30,31 +48,76 @@ jobs:
 
       - name: Build macOS application
         run: |
-          if [ -f "icon.icns" ]; then
-            python -m PyInstaller \
-              --windowed \
-              --name "KBO실시간스코어" \
-              --icon "icon.icns" \
-              --add-data "icon.icns:." \
-              app.py
-          else
-            python -m PyInstaller \
-              --windowed \
-              --name "KBO실시간스코어" \
-              app.py
+          icon=()
+          if [ -f icon.icns ]; then
+            icon=(--icon icon.icns --add-data "icon.icns:.")
           fi
+          python -m PyInstaller --clean --noconfirm --windowed \
+            --name "$APP_NAME" \
+            --osx-bundle-identifier io.github.bae-hyung-jin.kbo-live-score \
+            ${icon[@]+"${icon[@]}"} \
+            app.py
 
-      - name: Compress macOS application
+          app="dist/$APP_NAME.app"
+          plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$app/Contents/Info.plist"
+          # Info.plist를 바꾸면 서명이 깨지므로 다시 서명한다(개발자 인증서가 아닌 임시 서명).
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+
+          if [ -z "$(find "$app" -name libqcocoa.dylib)" ]; then
+            echo "::error::Qt 화면 부품이 빠졌습니다"
+            exit 1
+          fi
+          lipo -archs "$app/Contents/MacOS/$APP_NAME" | grep -qw "${{ matrix.arch }}"
+
+      - name: Create DMG
         run: |
-          ditto -c -k \
-            --sequesterRsrc \
-            --keepParent \
-            "dist/KBO실시간스코어.app" \
-            "KBO실시간스코어-macOS.zip"
+          mkdir staging
+          ditto "dist/$APP_NAME.app" "staging/$APP_NAME.app"
+          ln -s /Applications staging/Applications
+          # hdiutil은 가끔 "Resource busy"로 실패하므로 다시 시도한다.
+          for attempt in 1 2 3 4; do
+            hdiutil create -volname "KBO Live Score" -srcfolder staging -fs HFS+ -format UDZO -ov "$DMG" && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep 5
+          done
+          hdiutil verify "$DMG"
 
-      - name: Upload macOS artifact
+      # DMG를 열어 응용 프로그램 폴더로 옮긴 뒤, 사용자처럼 실행되는지 확인한다.
+      - name: Launch app from DMG
+        run: |
+          sw_vers
+          hdiutil attach "$DMG" -nobrowse -mountpoint /tmp/kbo-dmg
+          ditto "/tmp/kbo-dmg/$APP_NAME.app" "/Applications/$APP_NAME.app"
+          hdiutil detach /tmp/kbo-dmg || true
+
+          "/Applications/$APP_NAME.app/Contents/MacOS/$APP_NAME" --self-test &
+          pid=$!
+          sleep 2
+          screencapture -x screen.png || true
+          for _ in $(seq 90); do
+            kill -0 $pid 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 $pid 2>/dev/null; then
+            kill -9 $pid
+            echo "::error::앱이 정상적으로 켜지고 꺼지지 않았습니다"
+            exit 1
+          fi
+          wait $pid
+          echo "앱이 정상적으로 켜지고 꺼졌습니다"
+
+      - name: Upload screenshot
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KBO실시간스코어-macOS
-          path: KBO실시간스코어-macOS.zip
+          name: screenshot-${{ matrix.label }}
+          path: screen.png
+          if-no-files-found: ignore
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBO-Live-Score-macOS-${{ matrix.label }}
+          path: ${{ env.DMG }}
           if-no-files-found: error

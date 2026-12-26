@@ -105,9 +105,7 @@ config/
 
 ## macOS에서 실행하기
 
-macOS에서는 GitHub에서 프로젝트를 내려받은 뒤 Python으로 직접 실행하는 방식을 권장합니다.
-
-GitHub Actions에서 생성한 `.app` 파일은 Apple 개발자 서명과 공증이 적용되지 않은 테스트 빌드이므로, macOS에서 실행이 차단될 수 있습니다. 개발 및 기능 테스트 목적이라면 소스 코드를 내려받아 `python app.py`로 실행하는 것이 가장 간단합니다.
+앱으로 설치하려면 아래의 [macOS 앱(DMG)으로 설치하기](#macos-앱dmg으로-설치하기)를 참고하세요. 여기서는 소스 코드로 실행하는 방법을 설명합니다.
 
 ---
 
@@ -537,64 +535,20 @@ python app.py
 
 ---
 
-## GitHub Actions에서 만든 macOS 앱
+## macOS 앱(DMG)으로 설치하기
 
-GitHub Actions에서는 macOS용 `.app` 테스트 빌드도 제공합니다.
+Mac 종류에 맞는 파일을 사용합니다. 종류는 `Apple 메뉴 → 이 Mac에 관하여`에서 확인할 수 있습니다.
 
-다운로드 경로:
+| Mac | 파일 |
+| --- | --- |
+| Apple M1 이후 | `KBO-Live-Score-v2.0.0-AppleSilicon.dmg` |
+| Intel | `KBO-Live-Score-v2.0.0-Intel.dmg` |
 
-```text
-GitHub 저장소
-→ Actions
-→ Build macOS App
-→ 최근 성공한 실행
-→ Artifacts
-→ KBO실시간스코어-macOS
-```
+1. DMG를 열고 `KBO실시간스코어`를 `Applications` 폴더로 끌어다 놓습니다.
+2. 응용 프로그램에서 앱을 실행합니다. Apple 개발자 인증서로 서명한 앱이 아니어서 처음에는 차단됩니다.
+3. `시스템 설정 → 개인정보 보호 및 보안`에서 `그래도 열기`를 누릅니다. 처음 한 번만 하면 됩니다.
 
-GitHub의 Artifact는 자동으로 ZIP 형식으로 제공됩니다.
-
-현재 워크플로에 따라 ZIP 안에 앱 보존용 ZIP이 한 번 더 들어 있을 수 있습니다.
-
-```text
-GitHub Artifact ZIP
-└─ KBO실시간스코어-macOS.zip
-   └─ KBO실시간스코어.app
-```
-
-이 경우 압축을 두 번 풀어야 최종 `.app` 파일이 나옵니다.
-
-```text
-KBO실시간스코어.app
-```
-
-이 앱은 Apple 개발자 인증서로 서명되거나 공증된 정식 배포본이 아닌 테스트 빌드입니다.
-
-macOS에서 실행이 차단될 수 있으므로 개발과 기능 테스트에는 다음 방식을 권장합니다.
-
-```bash
-python app.py
-```
-
-빌드된 `.app`을 실행해야 하는 경우 Finder에서 다음 방식으로 시도할 수 있습니다.
-
-```text
-KBO실시간스코어.app 우클릭
-→ 열기
-→ 열기
-```
-
-신뢰할 수 있는 직접 빌드한 파일인 경우에만 검역 속성을 제거할 수 있습니다.
-
-```bash
-xattr -dr com.apple.quarantine "/앱이/있는/경로/KBO실시간스코어.app"
-```
-
-이후 앱을 실행합니다.
-
-```bash
-open "/앱이/있는/경로/KBO실시간스코어.app"
-```
+DMG는 GitHub Actions의 `Build macOS App`에서 만들며, 실행 결과의 Artifacts에서 받을 수 있습니다.
 
 앱이 실행되지 않을 경우 내부 실행 파일을 터미널에서 직접 실행하면 오류를 확인할 수 있습니다.
 
