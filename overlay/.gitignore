@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+build_temp/
+spec/
+*.spec
+config/
+.DS_Store
+.vscode/
+.idea/

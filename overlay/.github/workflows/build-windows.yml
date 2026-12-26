@@ -1,0 +1,65 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Syntax check
+        run: python -m py_compile app.py
+
+      # PyInstaller가 가끔 Qt 정보를 읽다 죽고도 성공으로 끝나, 화면 부품이 빠진 EXE를 만든다.
+      # 부품이 들어 있는지 확인하고, 빠졌으면 다시 빌드한다.
+      - name: Build EXE
+        run: |
+          $exe = "dist/KBO실시간스코어.exe"
+          foreach ($attempt in 1..4) {
+            python -m PyInstaller --clean --noconfirm --onefile --noconsole --name KBO실시간스코어 app.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -c "import sys; from PyInstaller.archive.readers import CArchiveReader; sys.exit(not any('qwindows.dll' in name for name in CArchiveReader(sys.argv[1]).toc))" $exe
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Qt 화면 부품 확인 (시도 $attempt)"
+              exit 0
+            }
+            Write-Host "::warning::Qt 화면 부품이 빠져 다시 빌드합니다 (시도 $attempt)"
+          }
+          Write-Host "::error::Qt 화면 부품을 포함하지 못했습니다"
+          exit 1
+
+      - name: Launch EXE
+        run: |
+          $process = Start-Process "dist/KBO실시간스코어.exe" -ArgumentList "--self-test" -PassThru
+          $null = $process.Handle
+          if (-not $process.WaitForExit(90000)) {
+            Stop-Process -Name KBO* -Force
+            Write-Host "::error::EXE가 정상적으로 켜지고 꺼지지 않았습니다"
+            exit 1
+          }
+          Write-Host "종료 코드 $($process.ExitCode)"
+          exit $process.ExitCode
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBO실시간스코어-Windows
+          path: dist/KBO실시간스코어.exe
+          if-no-files-found: error

@@ -1,0 +1,132 @@
+name: Build macOS App
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  APP_NAME: KBO실시간스코어
+  # 실행 파일 이름이 한글이면 codesign이 죽어서 안쪽 이름은 영문으로 둔다.
+  BIN_NAME: KBOLiveScore
+  APP_VERSION: "2.0.0"
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            label: AppleSilicon
+          - runner: macos-15-intel
+            arch: x86_64
+            label: Intel
+
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      DMG: KBO-Live-Score-v2.0.0-${{ matrix.label }}.dmg
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          # 5.15.12는 macOS에서 Qt 부품 위치를 잘못 알려줘 PyInstaller가 실패한다.
+          python -m pip install "PyQt5==5.15.11" "PyQt5-Qt5==5.15.18"
+          python -m pip install pyinstaller
+
+      - name: Check Python syntax
+        run: python -m py_compile app.py
+
+      - name: Build macOS application
+        run: |
+          icon=()
+          if [ -f icon.icns ]; then
+            icon=(--icon icon.icns --add-data "icon.icns:.")
+          fi
+          python -m PyInstaller --clean --noconfirm --windowed \
+            --name "$BIN_NAME" \
+            --osx-bundle-identifier io.github.bae-hyung-jin.kbo-live-score \
+            ${icon[@]+"${icon[@]}"} \
+            app.py
+
+          mv "dist/$BIN_NAME.app" "dist/$APP_NAME.app"
+          app="dist/$APP_NAME.app"
+          plutil -replace CFBundleName -string "$APP_NAME" "$app/Contents/Info.plist"
+          plutil -replace CFBundleDisplayName -string "$APP_NAME" "$app/Contents/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$app/Contents/Info.plist"
+          # Info.plist를 바꾸면 서명이 깨지므로 다시 서명한다(개발자 인증서가 아닌 임시 서명).
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+
+          if [ -z "$(find "$app" -name libqcocoa.dylib)" ]; then
+            echo "::error::Qt 화면 부품이 빠졌습니다"
+            exit 1
+          fi
+          lipo -archs "$app/Contents/MacOS/$BIN_NAME" | grep -qw "${{ matrix.arch }}"
+
+      - name: Create DMG
+        run: |
+          mkdir staging
+          ditto "dist/$APP_NAME.app" "staging/$APP_NAME.app"
+          ln -s /Applications staging/Applications
+          # hdiutil은 가끔 "Resource busy"로 실패하므로 다시 시도한다.
+          for attempt in 1 2 3 4; do
+            hdiutil create -volname "KBO Live Score" -srcfolder staging -fs HFS+ -format UDZO -ov "$DMG" && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep 5
+          done
+          hdiutil verify "$DMG"
+
+      # DMG를 열어 응용 프로그램 폴더로 옮긴 뒤, 사용자처럼 실행되는지 확인한다.
+      - name: Launch app from DMG
+        run: |
+          sw_vers
+          hdiutil attach "$DMG" -nobrowse -mountpoint /tmp/kbo-dmg
+          ditto "/tmp/kbo-dmg/$APP_NAME.app" "/Applications/$APP_NAME.app"
+          hdiutil detach /tmp/kbo-dmg || true
+
+          "/Applications/$APP_NAME.app/Contents/MacOS/$BIN_NAME" --self-test &
+          pid=$!
+          for n in 1 2 3 4 5 6; do
+            sleep 1
+            screencapture -x "screen-$n.png" || true
+          done
+          for _ in $(seq 90); do
+            kill -0 $pid 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 $pid 2>/dev/null; then
+            kill -9 $pid
+            echo "::error::앱이 정상적으로 켜지고 꺼지지 않았습니다"
+            exit 1
+          fi
+          wait $pid
+          echo "앱이 정상적으로 켜지고 꺼졌습니다"
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-${{ matrix.label }}
+          path: screen-*.png
+          if-no-files-found: ignore
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: KBO-Live-Score-macOS-${{ matrix.label }}
+          path: ${{ env.DMG }}
+          if-no-files-found: error
