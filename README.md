@@ -553,7 +553,7 @@ DMG는 GitHub Actions의 `Build macOS App`에서 만들며, 실행 결과의 Art
 앱이 실행되지 않을 경우 내부 실행 파일을 터미널에서 직접 실행하면 오류를 확인할 수 있습니다.
 
 ```bash
-"/앱이/있는/경로/KBO실시간스코어.app/Contents/MacOS/KBO실시간스코어"
+"/앱이/있는/경로/KBO실시간스코어.app/Contents/MacOS/KBOLiveScore"
 ```
 
 ---
