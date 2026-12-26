@@ -1,682 +1,127 @@
 # KBO 실시간 스코어 오버레이
 
-네이버 스포츠 경기 데이터를 이용해 어제와 오늘의 KBO 경기 정보를 화면 상단 오버레이로 표시하는 PyQt5 애플리케이션입니다.
+KBO 경기 점수를 화면 위쪽에 작게 띄워 주는 Windows, macOS용 프로그램입니다. 평소에는 작은 알약 모양이고, 마우스를 올리거나 득점하면 펼쳐집니다.
 
-## v2.0.0에서 달라진 점
+**[최신 버전 내려받기](https://github.com/bae-hyung-jin/kbo-live-score-overlay/releases/latest)**
 
 ![이전 화면과 새 화면 비교](docs/images/v2-before-after.png)
 
-![경기 전, 경기 중, 득점, 경기 종료 화면](docs/images/v2-states.png)
+## 설치
 
-![경기 선택 창과 전체 일정 창](docs/images/v2-windows.png)
+[Releases](https://github.com/bae-hyung-jin/kbo-live-score-overlay/releases/latest)에서 컴퓨터에 맞는 파일을 받습니다. Python은 필요 없습니다.
+
+| 컴퓨터 | 파일 |
+| --- | --- |
+| Windows 10, 11 | `KBO-Live-Score-v2.0.0.exe` |
+| Mac (M1 이후) | `KBO-Live-Score-v2.0.0-AppleSilicon.dmg` |
+| Mac (Intel) | `KBO-Live-Score-v2.0.0-Intel.dmg` |
+
+### Windows
+
+받은 EXE를 실행합니다. `Windows의 PC 보호` 창이 뜨면 `추가 정보 → 실행`을 누릅니다.
+
+### Mac
+
+1. DMG를 열고 `KBO실시간스코어`를 `Applications` 폴더로 끌어다 놓습니다.
+2. 응용 프로그램에서 앱을 실행합니다. 처음에는 차단됩니다.
+3. `시스템 설정 → 개인정보 보호 및 보안`에서 `그래도 열기`를 누릅니다. 처음 한 번만 하면 됩니다.
+
+Mac 종류는 `Apple 메뉴 → 이 Mac에 관하여`에서 확인할 수 있습니다.
+
+처음 실행할 때 경고가 뜨는 것은 유료 개발자 인증서로 서명하지 않았기 때문입니다.
 
 ## 주요 기능
 
-- 어제와 오늘의 KBO 경기 선택 (오늘 경기가 없으면 14일 안의 다음 경기일도 표시)
-- 와일드카드, 준플레이오프, 플레이오프, 한국시리즈 이름 표시
-- 기본 응원 구단 저장
-- 켜면 바로 저장 구단의 경기 표시 (오늘, 어제, 다음 예정 경기 순서), 저장한 구단이 없으면 오늘 또는 다음 경기 표시
-- 예정 경기를 보여주는 동안 1시간마다 일정 변경 확인
-- 경기전, 경기중, 경기종료, 경기취소, 서스펜디드 상태 표시
-- 예정 시작 시각 전 API가 이닝 값을 반환해도 경기전으로 보정
-- 경기중 10초 간격 갱신, 경기종료 또는 경기취소 후에는 10분 간격으로 확인
-- 경기중 볼카운트, 아웃, 주자, 현재 타자와 투수 표시
-- 평소에는 작은 알약, 마우스를 올리면 펼쳐지는 다이나믹 아일랜드형 화면
-- 득점 시 자동으로 펼쳐지는 강조 표시와 트레이 알림 (트레이 메뉴에서 끄기 가능)
-- 월별 전체 일정과 결과 보기, 구단별 필터, 일정에서 바로 경기 선택
-- 응원 구단 경기가 끝나면 다음 경기일이나 더블헤더 2차전으로 자동 전환 (트레이 메뉴에서 끄기 가능)
-- GUI 버튼으로 경기 변경, 위치 초기화, 숨기기, 종료
-- 시스템 트레이에서 오버레이 다시 표시
-- 오버레이 위치와 기본 구단을 `config/config.json`에 저장
-- 점수 영역 클릭 시 네이버 경기 페이지 열기
+![경기 전, 경기 중, 득점, 경기 종료 화면](docs/images/v2-states.png)
 
-## 조작법
+- **경기 상황:** 점수, 이닝, 볼카운트, 아웃, 주자, 현재 타자와 투수를 10초마다 갱신합니다.
+- **득점 알림:** 점수가 나면 화면이 펼쳐지고 알림이 뜹니다.
+- **응원 구단:** 저장해 두면 켤 때마다 그 구단의 경기를 보여주고, 경기가 끝나면 다음 경기로 자동 전환합니다.
+- **전체 일정:** 월별 일정과 결과를 구단별로 볼 수 있습니다.
+- **포스트시즌:** 와일드카드부터 한국시리즈까지 표시합니다.
+- **경기가 없는 날:** 다음 경기 날짜와 D-day를 보여주고, 일정이 바뀌었는지 1시간마다 확인합니다.
 
-- 마우스 올리기: 상세 정보와 버튼 펼치기
-- 클릭: 현재 경기 페이지 열기
-- 드래그: 위치 이동
-- 경기 변경 버튼: 다른 경기 선택
-- 일정 버튼: 월별 일정 보기, 더블클릭하면 해당 경기 표시
-- 위치 버튼: 화면 상단 중앙으로 이동
-- 숨기기 버튼: 시스템 트레이로 숨기기
-- 종료 버튼: 프로그램 종료
+![경기 선택 창과 전체 일정 창](docs/images/v2-windows.png)
 
-## 실행 환경
+## 사용 방법
 
-- Python 3.10 이상 권장
-- Windows 10/11
-- macOS에서는 UI와 API 로직 테스트 가능
-- Windows EXE는 Windows 환경 또는 GitHub Actions에서 빌드
+| 동작 | 결과 |
+| --- | --- |
+| 마우스 올리기 | 상세 정보와 버튼 펼치기 |
+| 클릭 | 네이버 스포츠의 경기 페이지 열기 |
+| 드래그 | 위치 옮기기 |
+| `경기 변경` | 다른 경기 고르기, 응원 구단 저장 |
+| `일정` | 월별 일정 보기, 더블클릭하면 그 경기 표시 |
+| `위치` | 화면 위쪽 가운데로 되돌리기 |
+| `숨기기` | 트레이(Mac은 메뉴 막대)로 숨기기 |
+| `종료` | 프로그램 끄기 |
 
-## 로컬 실행
+숨긴 화면은 트레이나 메뉴 막대의 아이콘에서 `오버레이 표시`를 누르면 다시 나옵니다. 득점 알림과 자동 전환도 이 메뉴에서 끌 수 있습니다.
+
+## 설정 초기화
+
+프로그램을 끄고 `config.json`을 삭제한 뒤 다시 실행합니다.
+
+| 실행 방법 | 파일 위치 |
+| --- | --- |
+| Windows EXE | EXE 옆의 `config\config.json` |
+| Windows EXE (옆에 저장할 수 없을 때) | `%APPDATA%\KBOLiveScoreOverlay\config.json` |
+| Mac 앱 | `~/Library/Application Support/KBOLiveScoreOverlay/config.json` |
+| 소스 코드 | `app.py` 옆의 `config/config.json` |
+
+## 문제 해결
+
+- **`연결이 불안정해요`가 계속 보일 때:** 인터넷 연결을 확인합니다. 연결되면 자동으로 다시 불러옵니다.
+- **화면이 안 보일 때:** 트레이나 메뉴 막대 아이콘에서 `오버레이 표시`를 누르고, 그래도 없으면 `위치 초기화`를 누릅니다.
+- **Mac 앱이 켜지지 않을 때:** 터미널에서 아래 명령을 실행하면 오류 내용을 볼 수 있습니다.
+
+  ```bash
+  "/Applications/KBO실시간스코어.app/Contents/MacOS/KBOLiveScore"
+  ```
+
+## 개발
+
+### 소스 코드로 실행
+
+Python 3.10 이상을 권장합니다.
 
 ```bash
-python -m venv .venv
+git clone https://github.com/bae-hyung-jin/kbo-live-score-overlay.git
+cd kbo-live-score-overlay
 ```
 
-### Windows PowerShell
+Windows PowerShell:
 
 ```powershell
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python app.py
 ```
 
-### macOS
-
-```bash
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python app.py
-```
-
-## Windows EXE 빌드
-
-```powershell
-python -m pip install pyinstaller
-python -m PyInstaller --onefile --noconsole --name KBO실시간스코어 app.py
-```
-
-완성 파일은 `dist/KBO실시간스코어.exe`에 생성됩니다.
-
-## GitHub Actions 빌드
-
-`main` 브랜치에 push하면 Windows 환경에서 EXE를 자동 빌드합니다. GitHub 저장소의 **Actions** 탭에서 실행 결과를 확인하고, `KBO실시간스코어-Windows` artifact를 내려받을 수 있습니다.
-
-## 설정 파일
-
-첫 실행 후 기본 구단이나 위치를 저장하면 실행 파일 또는 `app.py` 옆에 다음 구조가 생성됩니다.
-
-```text
-config/
-└─ config.json
-```
-
-실행 파일 옆에 쓸 수 없거나 macOS `.app`으로 실행하면 다음 위치에 저장합니다.
-
-- Windows: `%APPDATA%\KBOLiveScoreOverlay\config.json`
-- macOS: `~/Library/Application Support/KBOLiveScoreOverlay/config.json`
-
-설정을 초기화하려면 위 위치의 `config.json`을 삭제하면 됩니다.
-
-## 주의사항
-
-- 이 프로젝트는 네이버 스포츠의 비공식 API 응답 구조에 의존합니다. API 구조가 변경되면 일부 기능이 동작하지 않을 수 있습니다.
-- 팀 로고나 KBO 공식 이미지는 저장소에 포함하지 않았습니다.
-- Windows SmartScreen 또는 백신이 개인이 빌드한 서명 없는 EXE에 경고를 표시할 수 있습니다.
-
-## 개발 상태
-
-현재 버전은 v2.0.0입니다. macOS에서 공통 UI와 API 코드를 개발하고, Windows에서 EXE와 시스템 트레이 동작을 최종 테스트하는 흐름을 권장합니다.
-
-
-
-## macOS에서 실행하기
-
-앱으로 설치하려면 아래의 [macOS 앱(DMG)으로 설치하기](#macos-앱dmg으로-설치하기)를 참고하세요. 여기서는 소스 코드로 실행하는 방법을 설명합니다.
-
----
-
-### 1. 프로젝트 다운로드
-
-GitHub 저장소에 접속합니다.
-
-```text
-https://github.com/bae-hyung-jin/kbo-live-score-overlay
-```
-
-저장소 화면에서 다음 순서로 선택합니다.
-
-```text
-Code
-→ Download ZIP
-```
-
-다운로드가 완료되면 macOS의 `다운로드` 폴더에 다음과 비슷한 파일이 생성됩니다.
-
-```text
-kbo-live-score-overlay-main.zip
-```
-
----
-
-### 2. ZIP 압축 해제
-
-Finder에서 `다운로드` 폴더를 열고 다음 ZIP 파일을 더블클릭합니다.
-
-```text
-kbo-live-score-overlay-main.zip
-```
-
-압축이 해제되면 다음 폴더가 생성됩니다.
-
-```text
-kbo-live-score-overlay-main
-```
-
-폴더 이름을 간단하게 바꾸고 싶다면 다음처럼 변경해도 됩니다.
-
-```text
-kbo-live-score-overlay
-```
-
-최종 폴더 구조는 다음과 같습니다.
-
-```text
-kbo-live-score-overlay/
-├─ app.py
-├─ README.md
-├─ requirements.txt
-├─ LICENSE
-└─ .github/
-```
-
----
-
-### 3. 터미널 열기
-
-macOS에서 터미널을 실행합니다.
-
-```text
-Command + Space
-→ 터미널 검색
-→ Enter
-```
-
-프로젝트를 `다운로드` 폴더에 압축 해제했다면 다음 명령으로 이동합니다.
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay-main
-```
-
-폴더 이름을 `kbo-live-score-overlay`로 변경했다면 다음 명령을 사용합니다.
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-```
-
-현재 폴더의 파일을 확인합니다.
-
-```bash
-ls -la
-```
-
-다음 파일이 보이면 올바른 폴더에 들어온 것입니다.
-
-```text
-app.py
-README.md
-requirements.txt
-```
-
----
-
-### 4. Python 설치 확인
-
-다음 명령으로 Python이 설치되어 있는지 확인합니다.
-
-```bash
-python3 --version
-```
-
-정상적으로 설치되어 있다면 다음과 비슷한 결과가 표시됩니다.
-
-```text
-Python 3.12.0
-```
-
-Python을 찾을 수 없다는 오류가 나오면 Python 공식 홈페이지나 Homebrew를 이용하여 Python을 설치해야 합니다.
-
-Homebrew가 설치되어 있다면 다음 명령을 사용할 수 있습니다.
-
-```bash
-brew install python
-```
-
-설치가 끝나면 다시 확인합니다.
-
-```bash
-python3 --version
-```
-
----
-
-### 5. 가상환경 만들기
-
-프로젝트별 Python 패키지를 분리하기 위해 가상환경을 만듭니다.
-
-```bash
-python3 -m venv .venv
-```
-
-명령이 정상적으로 완료되면 프로젝트 폴더 안에 숨김 폴더인 `.venv`가 생성됩니다.
-
-```text
-kbo-live-score-overlay/
-├─ .venv/
-├─ app.py
-├─ README.md
-└─ requirements.txt
-```
-
----
-
-### 6. 가상환경 활성화
-
-다음 명령으로 가상환경을 활성화합니다.
-
-```bash
-source .venv/bin/activate
-```
-
-정상적으로 활성화되면 터미널의 명령줄 앞에 `(.venv)`가 표시됩니다.
-
-```text
-(.venv) 사용자이름@MacBook kbo-live-score-overlay %
-```
-
----
-
-### 7. 필요한 패키지 설치
-
-먼저 pip를 업데이트합니다.
-
-```bash
-python -m pip install --upgrade pip
-```
-
-프로젝트 실행에 필요한 패키지를 설치합니다.
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-이 프로젝트에서는 주로 다음 패키지를 사용합니다.
-
-```text
-PyQt5
-requests
-```
-
-설치가 정상적으로 완료되었는지 확인하려면 다음 명령을 실행합니다.
-
-```bash
-python -m pip list
-```
-
-목록에 `PyQt5`와 `requests`가 표시되면 정상입니다.
-
----
-
-### 8. 프로그램 실행
-
-다음 명령으로 프로그램을 실행합니다.
-
-```bash
-python app.py
-```
-
-실행하면 화면 위쪽에 아일랜드가 바로 표시됩니다.
-
-마우스를 올리고 경기 변경 버튼을 누르면 다음 옵션을 사용할 수 있습니다.
-
-```text
-응원 구단으로 저장하고 켤 때마다 자동 표시
-```
-
-이 옵션을 선택하면 다음 실행부터 저장된 구단의 오늘 경기가 자동으로 표시됩니다.
-
-오늘 해당 구단의 경기가 없다면 어제 경기를 찾습니다.
-
----
-
-## 프로그램 사용 방법
-
-오버레이에 마우스를 올리면 다음 버튼이 표시됩니다.
-
-### 경기 변경
-
-```text
-경기 변경
-```
-
-어제와 오늘의 KBO 경기 목록을 열고 다른 경기를 선택합니다.
-
-### 위치 초기화
-
-```text
-위치
-```
-
-오버레이를 현재 화면의 상단 중앙으로 이동합니다.
-
-### 숨기기
-
-```text
-숨기기
-```
-
-오버레이를 화면에서 숨깁니다.
-
-숨긴 뒤에는 macOS 메뉴 막대에 표시되는 앱 아이콘을 눌러 다시 표시할 수 있습니다.
-
-### 종료
-
-```text
-종료
-```
-
-스코어 갱신 스레드와 프로그램을 안전하게 종료합니다.
-
-### 경기 페이지 열기
-
-오버레이를 클릭하면 현재 경기의 네이버 스포츠 페이지가 열립니다.
-
-### 오버레이 이동
-
-오버레이를 누른 채 드래그하면 위치를 이동할 수 있습니다.
-
----
-
-## 설정 파일
-
-프로그램을 실행하면 프로젝트 폴더 안에 `config` 폴더가 자동으로 생성됩니다.
-
-```text
-kbo-live-score-overlay/
-├─ app.py
-├─ requirements.txt
-└─ config/
-   └─ config.json
-```
-
-설정 파일에는 다음 정보가 저장됩니다.
-
-```text
-기본 응원 구단
-오버레이 X 좌표
-오버레이 Y 좌표
-```
-
-예시:
-
-```json
-{
-  "favorite_team_code": "HH",
-  "island_x": 960,
-  "island_y": 8
-}
-```
-
-기본 구단과 오버레이 위치를 초기화하려면 프로그램을 종료한 후 다음 명령을 실행합니다.
-
-```bash
-rm -f config/config.json
-```
-
-다음 실행 시 구단과 위치가 초기 상태로 표시됩니다.
-
----
-
-## 두 번째 실행부터
-
-가상환경과 패키지가 이미 설치되어 있다면 처음부터 다시 설치할 필요가 없습니다.
-
-터미널에서 프로젝트 폴더로 이동합니다.
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-```
-
-가상환경을 활성화합니다.
-
-```bash
-source .venv/bin/activate
-```
-
-프로그램을 실행합니다.
-
-```bash
-python app.py
-```
-
-정리하면 두 번째 실행부터는 다음 세 명령만 사용하면 됩니다.
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-source .venv/bin/activate
-python app.py
-```
-
----
-
-## 프로그램 종료 후 가상환경 해제
-
-프로그램 테스트가 끝났다면 다음 명령으로 가상환경을 종료할 수 있습니다.
-
-```bash
-deactivate
-```
-
-가상환경을 해제하면 터미널 앞의 `(.venv)` 표시가 사라집니다.
-
----
-
-## 최신 버전으로 업데이트하기
-
-### ZIP으로 프로젝트를 받은 경우
-
-GitHub 저장소에서 새로운 ZIP을 다시 다운로드합니다.
-
-```text
-Code
-→ Download ZIP
-```
-
-기존 프로젝트의 `config/config.json`을 유지하고 싶다면 새 프로젝트 폴더의 `config` 폴더로 복사합니다.
-
-가상환경인 `.venv` 폴더는 복사하지 않아도 됩니다. 새 프로젝트 폴더에서 다시 가상환경을 만들거나 기존 가상환경을 사용할 수 있습니다.
-
-### Git으로 저장소를 받은 경우
-
-Git으로 저장소를 복제했다면 다음 명령으로 최신 코드를 받을 수 있습니다.
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-git pull
-```
-
-필요한 패키지 목록이 변경되었을 수 있으므로 다음 명령도 실행합니다.
-
-```bash
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
-
-그다음 프로그램을 실행합니다.
-
-```bash
-python app.py
-```
-
----
-
-## Git으로 다운로드하는 방법
-
-ZIP 대신 Git을 사용하려면 다음 명령을 실행합니다.
-
-```bash
-cd ~/Downloads
-```
-
-저장소를 복제합니다.
-
-```bash
-git clone https://github.com/bae-hyung-jin/kbo-live-score-overlay.git
-```
-
-프로젝트 폴더로 이동합니다.
-
-```bash
-cd kbo-live-score-overlay
-```
-
-가상환경을 만들고 활성화합니다.
+macOS:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-```
-
-필요한 패키지를 설치합니다.
-
-```bash
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-```
-
-프로그램을 실행합니다.
-
-```bash
 python app.py
 ```
 
----
+두 번째부터는 가상환경을 활성화하고 `python app.py`만 실행하면 됩니다. `ModuleNotFoundError`가 나오면 가상환경이 활성화되어 있는지 확인합니다.
 
-## macOS 앱(DMG)으로 설치하기
+### 빌드
 
-Mac 종류에 맞는 파일을 사용합니다. 종류는 `Apple 메뉴 → 이 Mac에 관하여`에서 확인할 수 있습니다.
+`main`에 push하거나 **Actions** 탭에서 직접 실행하면 GitHub가 빌드하고, 만든 앱이 실제로 켜지는지 검사합니다.
 
-| Mac | 파일 |
+| 워크플로 | 결과물 |
 | --- | --- |
-| Apple M1 이후 | `KBO-Live-Score-v2.0.0-AppleSilicon.dmg` |
-| Intel | `KBO-Live-Score-v2.0.0-Intel.dmg` |
+| `Build Windows EXE` | Windows용 EXE |
+| `Build macOS App` | Apple Silicon, Intel용 DMG |
 
-1. DMG를 열고 `KBO실시간스코어`를 `Applications` 폴더로 끌어다 놓습니다.
-2. 응용 프로그램에서 앱을 실행합니다. Apple 개발자 인증서로 서명한 앱이 아니어서 처음에는 차단됩니다.
-3. `시스템 설정 → 개인정보 보호 및 보안`에서 `그래도 열기`를 누릅니다. 처음 한 번만 하면 됩니다.
+## 알아두기
 
-DMG는 GitHub Actions의 `Build macOS App`에서 만들며, 실행 결과의 Artifacts에서 받을 수 있습니다.
+- 네이버 스포츠의 비공식 API를 사용합니다. 네이버가 API를 바꾸면 일부 기능이 동작하지 않을 수 있습니다.
+- KBO나 네이버의 공식 프로그램이 아니며, 구단 로고와 공식 이미지는 포함하지 않았습니다.
 
-앱이 실행되지 않을 경우 내부 실행 파일을 터미널에서 직접 실행하면 오류를 확인할 수 있습니다.
-
-```bash
-"/앱이/있는/경로/KBO실시간스코어.app/Contents/MacOS/KBOLiveScore"
-```
-
----
-
-## macOS에서 자주 발생하는 문제
-
-### `ModuleNotFoundError` 오류
-
-가상환경이 활성화되지 않았거나 필요한 패키지가 설치되지 않은 경우입니다.
-
-```bash
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python app.py
-```
-
-### `python: command not found` 오류
-
-`python` 대신 `python3`를 사용합니다.
-
-```bash
-python3 app.py
-```
-
-가상환경을 활성화한 뒤에는 일반적으로 `python` 명령을 사용할 수 있습니다.
-
-### `No such file or directory` 오류
-
-터미널이 프로젝트 폴더에 있지 않거나 파일 경로가 잘못된 경우입니다.
-
-현재 위치를 확인합니다.
-
-```bash
-pwd
-```
-
-현재 폴더의 파일을 확인합니다.
-
-```bash
-ls -la
-```
-
-`app.py`가 보이지 않으면 프로젝트 폴더로 다시 이동합니다.
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-```
-
-### 앱 창을 숨긴 뒤 다시 표시할 수 없는 경우
-
-macOS 메뉴 막대에서 앱 아이콘을 찾습니다.
-
-메뉴 막대 아이콘을 클릭한 뒤 다음 메뉴를 선택합니다.
-
-```text
-오버레이 표시
-```
-
-메뉴 막대 아이콘이 보이지 않으면 터미널에서 실행 중인 프로그램을 종료한 뒤 다시 실행합니다.
-
-```text
-Control + C
-```
-
-그다음:
-
-```bash
-python app.py
-```
-
-### 설정을 완전히 초기화하고 싶은 경우
-
-프로그램을 종료한 뒤 다음 파일을 삭제합니다.
-
-```bash
-rm -f config/config.json
-```
-
-다시 실행합니다.
-
-```bash
-python app.py
-```
-
----
-
-## macOS 권장 실행 방식 요약
-
-처음 실행:
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python app.py
-```
-
-두 번째 실행부터:
-
-```bash
-cd ~/Downloads/kbo-live-score-overlay
-source .venv/bin/activate
-python app.py
-```
-
-설정 초기화:
-
-```bash
-rm -f config/config.json
-```
-
-최신 코드 받기:
-
-```bash
-git pull
-```
+이 앱을 만들며 사람과 AI가 주고받은 기록은 [인간 vs AI](HUMAN_VS_AI.md)에 있습니다. 라이선스는 [MIT](LICENSE)입니다.
