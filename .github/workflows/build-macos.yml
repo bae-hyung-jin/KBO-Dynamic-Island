@@ -100,8 +100,10 @@ jobs:
 
           "/Applications/$APP_NAME.app/Contents/MacOS/$BIN_NAME" --self-test &
           pid=$!
-          sleep 2
-          screencapture -x screen.png || true
+          for n in 1 2 3 4 5 6; do
+            sleep 1
+            screencapture -x "screen-$n.png" || true
+          done
           for _ in $(seq 90); do
             kill -0 $pid 2>/dev/null || break
             sleep 1
@@ -119,7 +121,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: screenshot-${{ matrix.label }}
-          path: screen.png
+          path: screen-*.png
           if-no-files-found: ignore
 
       - name: Upload DMG
